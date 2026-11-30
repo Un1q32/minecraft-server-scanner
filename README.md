@@ -376,10 +376,11 @@ The largest port group runs first.
 Offline servers are not starved. Every rescan round samples a bounded
 batch of offline candidates (500 when online work is due, up to 2000 when
 none is) and checks them at their exact IP, without `/20` padding. The
-sample is biased toward recently seen rows: 75% of the quota comes from
-offline hosts seen in the last 7 days when available, and the rest is
-drawn randomly from older due rows, so a recently lost host is retried
-soon without permanently starving old candidates. The recovery phase gets
+sample is biased toward recently seen rows: 25% of the quota comes from
+hosts seen in the last 24 hours, 75% from the previous six days, and older
+rows only fill capacity the recent buckets cannot use. Within each bucket
+the choice is random, so a recently lost host is retried soon without
+permanently starving other candidates. The recovery phase gets
 a small slice of the round budget (15% of `--scan-duration`, capped at 60
 seconds) and online rescans use the remainder; this lets hosts that were
 falsely marked offline return to the online tiers instead of waiting for a

@@ -83,8 +83,10 @@ OFFLINE_RESCAN_MAX_IDLE = 2000  # offline hosts when no online rescan is due
 OFFLINE_RESCAN_SHARE = 0.15     # max share of scan_duration spent on offline
 OFFLINE_RESCAN_BUDGET_MIN = 15.0
 OFFLINE_RESCAN_BUDGET_MAX = 60.0
-OFFLINE_RESCAN_RECENT_SHARE = 0.75  # prefer recently seen offline rows
-OFFLINE_RESCAN_RECENT_AGE = 7 * 86400  # "recent" window for that preference
+OFFLINE_RESCAN_RECENT_SHARE = 0.75  # quota for 1-7 day old offline rows
+OFFLINE_RESCAN_FRESH_SHARE = 0.25   # quota for offline rows seen in the last day
+OFFLINE_RESCAN_RECENT_AGE = 7 * 86400
+OFFLINE_RESCAN_FRESH_AGE = 86400
 DEFAULT_FOUND = 1_000_000       # matscan's "never scored yet" seed
 PY_MAX_PROBES = 250_000         # refuse bigger rounds on the Python backend
 RANDOM_EXPLORE = 0.10
@@ -415,6 +417,48 @@ def rescan_targets_split(rows, tier):
         online_targets = online_targets[:limit]
         offline_targets = offline_targets[:limit]
     return online_targets, offline_targets
+
+
+def _sample_offline(offline_targets, cap, now=None):
+    """Newest-biased offline sample -> (keys, fresh, recent, older).
+
+    ``offline_targets`` is ``[(key, last_seen), ...]``.  The quota is 25%
+    from the last day and 75% from the previous six days; older rows only
+    fill unused capacity.  Within each bucket the choice is random, so no
+    single host can monopolise the queue.
+    """
+    now = _now() if now is None else now
+    fresh_cutoff = now - OFFLINE_RESCAN_FRESH_AGE
+    recent_cutoff = now - OFFLINE_RESCAN_RECENT_AGE
+    fresh, recent, older = [], [], []
+    for key, last in offline_targets:
+        if last >= fresh_cutoff:
+            fresh.append(key)
+        elif last >= recent_cutoff:
+            recent.append(key)
+        else:
+            older.append(key)
+
+    cap = max(0, int(cap))
+    fresh_target = int(cap * OFFLINE_RESCAN_FRESH_SHARE)
+    fresh_n = min(len(fresh), fresh_target)
+    recent_n = min(len(recent), cap - fresh_target)
+    counts = [fresh_n, recent_n, 0]
+    remaining = cap - sum(counts)
+    # Fill spare capacity from whichever bucket still has rows: freshest
+    # first, then the 1-7 day bucket, then older rows.
+    for i, source in enumerate((fresh, recent, older)):
+        if remaining <= 0:
+            break
+        add = min(len(source) - counts[i], remaining)
+        counts[i] += add
+        remaining -= add
+    fresh_n, recent_n, older_n = counts
+
+    sample = (random.sample(fresh, fresh_n)
+              + random.sample(recent, recent_n)
+              + random.sample(older, older_n))
+    return sample, fresh_n, recent_n, older_n
 
 
 # --- live round status ----------------------------------------------------
@@ -1544,21 +1588,8 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     has_online = bool(online_targets)
                     cap = (OFFLINE_RESCAN_MAX if has_online
                            else OFFLINE_RESCAN_MAX_IDLE)
-                    cutoff = _now() - OFFLINE_RESCAN_RECENT_AGE
-                    recent = [key for key, last in offline_targets
-                              if last >= cutoff]
-                    older = [key for key, last in offline_targets
-                             if last < cutoff]
-                    recent_quota = min(
-                        len(recent),
-                        int(cap * OFFLINE_RESCAN_RECENT_SHARE))
-                    older_quota = min(len(older), cap - recent_quota)
-                    # Fill unused quota from the other bucket, so a small
-                    # recent (or old) pool never leaves the round short.
-                    recent_quota = min(len(recent), cap - older_quota)
-                    older_quota = min(len(older), cap - recent_quota)
-                    offline_sample = (random.sample(recent, recent_quota)
-                                      + random.sample(older, older_quota))
+                    (offline_sample, fresh_quota, recent_quota,
+                     older_quota) = _sample_offline(offline_targets, cap)
                     remaining = max(0.0, rescan_deadline - time.monotonic())
                     if has_online:
                         budget = min(
@@ -1582,8 +1613,9 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                         print(f"  offline recovery: probing "
                               f"{len(offline_ips)} of "
                               f"{len(offline_targets)} candidate(s) "
-                              f"({recent_quota} recent, {older_quota} older) "
-                              f"for up to {budget:.0f}s", flush=True)
+                              f"({fresh_quota} <=24h, {recent_quota} 1-7d, "
+                              f"{older_quota} >7d) for up to "
+                              f"{budget:.0f}s", flush=True)
                         status.start(f"round {rounds} offline recovery")
                         try:
                             offline_batch, _ = scanner.scan_servers_gui(
