@@ -17,8 +17,9 @@ Runs two round categories forever:
   (2h-1d, 1-7d, 7-30d, 30-365d, >365d), plus a fast tier for servers
   that have players online right now.  One rescan round runs every
   ``DEFAULT_RESCAN_EVERY`` rounds (``--rescan-every``).  Each rescan round
-  also samples a bounded batch of offline servers, so hosts that were
-  falsely marked offline return to the online tiers.
+  also samples a bounded batch of offline servers, biased toward those
+  seen most recently, so hosts that were falsely marked offline return to
+  the online tiers first.
 
 After each normal round the strategy is scored like matscan:
 ``(new + 5*new_on_25565 + 0.1*revived) * 3600 / (seconds + 30)`` --
@@ -82,6 +83,8 @@ OFFLINE_RESCAN_MAX_IDLE = 2000  # offline hosts when no online rescan is due
 OFFLINE_RESCAN_SHARE = 0.15     # max share of scan_duration spent on offline
 OFFLINE_RESCAN_BUDGET_MIN = 15.0
 OFFLINE_RESCAN_BUDGET_MAX = 60.0
+OFFLINE_RESCAN_RECENT_SHARE = 0.75  # prefer recently seen offline rows
+OFFLINE_RESCAN_RECENT_AGE = 7 * 86400  # "recent" window for that preference
 DEFAULT_FOUND = 1_000_000       # matscan's "never scored yet" seed
 PY_MAX_PROBES = 250_000         # refuse bigger rounds on the Python backend
 RANDOM_EXPLORE = 0.10
@@ -1518,7 +1521,11 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                         if key in seen_offline or key in seen_online:
                             continue
                         seen_offline.add(key)
-                        offline_targets.append(key)
+                        try:
+                            last = float(before.get(f"{spec}:{port}") or 0)
+                        except Exception:
+                            last = 0.0
+                        offline_targets.append((key, last))
                         added_offline += 1
                     if added_online or added_offline:
                         note = ""
@@ -1537,10 +1544,21 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     has_online = bool(online_targets)
                     cap = (OFFLINE_RESCAN_MAX if has_online
                            else OFFLINE_RESCAN_MAX_IDLE)
-                    if len(offline_targets) > cap:
-                        offline_sample = random.sample(offline_targets, cap)
-                    else:
-                        offline_sample = list(offline_targets)
+                    cutoff = _now() - OFFLINE_RESCAN_RECENT_AGE
+                    recent = [key for key, last in offline_targets
+                              if last >= cutoff]
+                    older = [key for key, last in offline_targets
+                             if last < cutoff]
+                    recent_quota = min(
+                        len(recent),
+                        int(cap * OFFLINE_RESCAN_RECENT_SHARE))
+                    older_quota = min(len(older), cap - recent_quota)
+                    # Fill unused quota from the other bucket, so a small
+                    # recent (or old) pool never leaves the round short.
+                    recent_quota = min(len(recent), cap - older_quota)
+                    older_quota = min(len(older), cap - recent_quota)
+                    offline_sample = (random.sample(recent, recent_quota)
+                                      + random.sample(older, older_quota))
                     remaining = max(0.0, rescan_deadline - time.monotonic())
                     if has_online:
                         budget = min(
@@ -1563,8 +1581,9 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
 
                         print(f"  offline recovery: probing "
                               f"{len(offline_ips)} of "
-                              f"{len(offline_targets)} candidate(s) for up "
-                              f"to {budget:.0f}s", flush=True)
+                              f"{len(offline_targets)} candidate(s) "
+                              f"({recent_quota} recent, {older_quota} older) "
+                              f"for up to {budget:.0f}s", flush=True)
                         status.start(f"round {rounds} offline recovery")
                         try:
                             offline_batch, _ = scanner.scan_servers_gui(

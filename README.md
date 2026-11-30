@@ -376,15 +376,18 @@ The largest port group runs first.
 Offline servers are not starved. Every rescan round samples a bounded
 batch of offline candidates (500 when online work is due, up to 2000 when
 none is) and checks them at their exact IP, without `/20` padding. The
-sample is random across all due offline rows, so a host that stays down
-cannot permanently occupy the front of the queue. The recovery phase gets
+sample is biased toward recently seen rows: 75% of the quota comes from
+offline hosts seen in the last 7 days when available, and the rest is
+drawn randomly from older due rows, so a recently lost host is retried
+soon without permanently starving old candidates. The recovery phase gets
 a small slice of the round budget (15% of `--scan-duration`, capped at 60
 seconds) and online rescans use the remainder; this lets hosts that were
 falsely marked offline return to the online tiers instead of waiting for a
 round with no online work. Rescan rounds load only the columns they
 need (skipping player roster blobs) and leave exclude carving to masscan,
 so target preparation stays short on Pi-class nodes. The round prints row
-load, target selection, offline recovery, and per-port sweep timings.
+load, target selection, offline recovery (recent/older counts), and
+per-port sweep timings.
 
 Every scan is time-boxed by `--scan-duration` (default 300s), so `slash0`
 sweeps a random slice of the internet rather than all four billion
