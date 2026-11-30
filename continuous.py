@@ -16,8 +16,9 @@ Runs two round categories forever:
 * **rescan** -- servers whose last successful ping is due, by age tier
   (2h-1d, 1-7d, 7-30d, 30-365d, >365d), plus a fast tier for servers
   that have players online right now.  One rescan round runs every
-  ``DEFAULT_RESCAN_EVERY`` rounds (``--rescan-every``).  Servers marked
-  offline are deferred until a round with no online server due.
+  ``DEFAULT_RESCAN_EVERY`` rounds (``--rescan-every``).  Each rescan round
+  also samples a bounded batch of offline servers, so hosts that were
+  falsely marked offline return to the online tiers.
 
 After each normal round the strategy is scored like matscan:
 ``(new + 5*new_on_25565 + 0.1*revived) * 3600 / (seconds + 30)`` --
@@ -76,6 +77,11 @@ DEEP_PORT_HI = 65535
 REVIVED_AFTER = 7 * 86400       # unseen this long -> a find is a "revival"
 DENSE_SUBNET_IPS = 32           # slash16b: only /16s with this many IPs
 DENSE_IP_SERVERS = 8            # slash32c: only IPs with this many servers
+OFFLINE_RESCAN_MAX = 500        # offline hosts sampled per online rescan round
+OFFLINE_RESCAN_MAX_IDLE = 2000  # offline hosts when no online rescan is due
+OFFLINE_RESCAN_SHARE = 0.15     # max share of scan_duration spent on offline
+OFFLINE_RESCAN_BUDGET_MIN = 15.0
+OFFLINE_RESCAN_BUDGET_MAX = 60.0
 DEFAULT_FOUND = 1_000_000       # matscan's "never scored yet" seed
 PY_MAX_PROBES = 250_000         # refuse bigger rounds on the Python backend
 RANDOM_EXPLORE = 0.10
@@ -317,8 +323,8 @@ STRATEGIES = {
 def _rescan_rows(rows, tier):
     """Due rows for one tier, split into (online, offline) buckets.
 
-    Each bucket keeps the tier's ordering; the caller decides how to use
-    the offline fallback.
+    Each bucket keeps the tier's ordering; the caller uses the offline
+    bucket for the bounded recovery sample.
     """
     now = _now()
     every = tier["every"]
@@ -379,7 +385,7 @@ def rescan_targets(rows, tier):
 
     Online servers come first and offline servers only fill a leftover
     limit, so an offline host never displaces a live one.  Padded tiers
-    expand port-25565 online hosts to their /20; offline fallbacks always
+    expand port-25565 online hosts to their /20; offline targets always
     use the exact host address.
     """
     online, offline = _rescan_rows(rows, tier)
@@ -394,8 +400,8 @@ def rescan_targets(rows, tier):
 def rescan_targets_split(rows, tier):
     """(online_targets, offline_targets) for the main rescan loop.
 
-    The loop spends its shared time budget on online targets first and only
-    falls back to offline servers when no online server is due at all.
+    The loop processes online targets with the round budget and samples a
+    bounded slice of offline targets in a separate recovery phase.
     """
     online, offline = _rescan_rows(rows, tier)
     online_targets = _rows_to_targets(online, tier)
@@ -1517,23 +1523,67 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     if added_online or added_offline:
                         note = ""
                         if added_offline:
-                            note = f", {added_offline} offline deferred"
+                            note = f", {added_offline} offline candidate(s)"
                         print(f"  {tier['name']}: {added_online} due{note}")
                 print(f"  selected {len(online_targets)} online / "
                       f"{len(offline_targets)} offline target(s) in "
                       f"{time.time() - select_started:.1f}s", flush=True)
-                # Offline servers are a last resort: only spend this round's
-                # budget on them when no online server is due at all.
-                if online_targets:
-                    targets = online_targets
-                    if offline_targets:
-                        print(f"  {len(offline_targets)} offline server(s) "
-                              f"deferred until no online rescan is due")
-                else:
-                    targets = offline_targets
-                    if targets:
-                        print(f"  no online servers due; checking "
-                              f"{len(targets)} offline server(s)")
+                # Offline rows are not a last resort: a bounded random
+                # sample is always checked, so false-offline hosts return to
+                # the online tiers instead of waiting for an empty round.
+                rescan_deadline = time.monotonic() + max(30, scan_duration)
+                offline_checked = 0
+                if offline_targets:
+                    has_online = bool(online_targets)
+                    cap = (OFFLINE_RESCAN_MAX if has_online
+                           else OFFLINE_RESCAN_MAX_IDLE)
+                    if len(offline_targets) > cap:
+                        offline_sample = random.sample(offline_targets, cap)
+                    else:
+                        offline_sample = list(offline_targets)
+                    remaining = max(0.0, rescan_deadline - time.monotonic())
+                    if has_online:
+                        budget = min(
+                            remaining,
+                            max(OFFLINE_RESCAN_BUDGET_MIN,
+                                min(OFFLINE_RESCAN_BUDGET_MAX,
+                                    scan_duration * OFFLINE_RESCAN_SHARE)))
+                    else:
+                        budget = remaining
+                    if offline_sample and budget > 1:
+                        offline_ips = [f"{spec}:{port}"
+                                       for spec, port in offline_sample]
+                        offline_deadline = min(
+                            rescan_deadline, time.monotonic() + budget)
+
+                        class _OfflineDeadline:
+                            def is_set(self):
+                                return (stop_event.is_set()
+                                        or time.monotonic() >= offline_deadline)
+
+                        print(f"  offline recovery: probing "
+                              f"{len(offline_ips)} of "
+                              f"{len(offline_targets)} candidate(s) for up "
+                              f"to {budget:.0f}s", flush=True)
+                        status.start(f"round {rounds} offline recovery")
+                        try:
+                            offline_batch, _ = scanner.scan_servers_gui(
+                                offline_ips,
+                                on_result=(lambda r, _line:
+                                           on_hit(r) if r else None),
+                                stop_event=_OfflineDeadline(),
+                                record_failures=True,
+                                confirm_failures=True)
+                            results.extend(offline_batch)
+                            offline_checked = len(offline_ips)
+                            print(f"  offline recovery: "
+                                  f"{len(offline_batch)} responded", flush=True)
+                        except Exception as exc:
+                            print(f"  offline recovery failed: {exc}",
+                                  flush=True)
+                        finally:
+                            status.stop()
+                targets = online_targets
                 if targets:
                     # Keep per-target ports: group by port for the sweep.
                     by_port = {}
@@ -1547,8 +1597,6 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     # This is one round, not one round per port.  Without a
                     # shared deadline a node with 40 known ports ran 40 x
                     # (scan_duration/2) = 6000s at the default settings.
-                    rescan_deadline = (time.monotonic()
-                                       + max(30, scan_duration))
                     processed_ports = 0
                     direct_targets = []
                     direct_groups = 0
@@ -1619,7 +1667,8 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     finally:
                         status.stop()
                 else:
-                    print("  nothing due")
+                    if not offline_checked:
+                        print("  nothing due")
 
             elapsed = max(0.0, time.time() - started)
             new, new_def, revived = _classify(

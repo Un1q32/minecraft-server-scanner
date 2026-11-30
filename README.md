@@ -373,14 +373,18 @@ port. masscan's port list is global, so per-IP ports cannot be combined
 into one masscan run without scanning a cartesian product of extra ports.
 The largest port group runs first.
 
-Offline servers are a last resort. They are collected as rescan
-candidates but never displace an online server: an offline host is only
-pinged (at its exact IP, without `/20` padding) when no online server is
-due in any tier for that round. If online work exists, the deferred
-offline count is printed instead. Rescan rounds load only the columns they
+Offline servers are not starved. Every rescan round samples a bounded
+batch of offline candidates (500 when online work is due, up to 2000 when
+none is) and checks them at their exact IP, without `/20` padding. The
+sample is random across all due offline rows, so a host that stays down
+cannot permanently occupy the front of the queue. The recovery phase gets
+a small slice of the round budget (15% of `--scan-duration`, capped at 60
+seconds) and online rescans use the remainder; this lets hosts that were
+falsely marked offline return to the online tiers instead of waiting for a
+round with no online work. Rescan rounds load only the columns they
 need (skipping player roster blobs) and leave exclude carving to masscan,
 so target preparation stays short on Pi-class nodes. The round prints row
-load, target selection, and per-port sweep timings.
+load, target selection, offline recovery, and per-port sweep timings.
 
 Every scan is time-boxed by `--scan-duration` (default 300s), so `slash0`
 sweeps a random slice of the internet rather than all four billion
