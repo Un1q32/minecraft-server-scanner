@@ -2017,6 +2017,14 @@ def main(argv=None):
         web_db_zst = ""
     else:
         web_db_zst = os.path.abspath(web_db_zst)
+    snapshot_dirs = {os.path.dirname(os.path.abspath(args.db))}
+    if web_db_zst:
+        snapshot_dirs.add(os.path.dirname(web_db_zst) or ".")
+    for directory in sorted(snapshot_dirs):
+        stale = db_zstd.cleanup_stale_snapshots(directory)
+        if stale:
+            print(f"Removed {stale} stale snapshot temp file(s) from "
+                  f"{directory}", flush=True)
     if args.dedupe:
         stats = dedupe_database(args.db)
         print(f"dedupe complete: {stats['groups']} groups, "

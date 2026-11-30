@@ -28,8 +28,8 @@ import time
 # This script lives in webui/; the shared helper is one level up.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from db_zstd import (DEFAULT_LEVEL, db_state, snapshot_and_compress,
-                     zstd_available)  # noqa: E402
+from db_zstd import (DEFAULT_LEVEL, cleanup_stale_snapshots, db_state,
+                     snapshot_and_compress, zstd_available)  # noqa: E402
 
 
 def _run_once(db_path, out_path, level, quiet=False):
@@ -76,6 +76,10 @@ def main(argv=None):
 
     db_path = os.path.abspath(args.db)
     out_path = os.path.abspath(args.out or (db_path + ".zst"))
+    stale = cleanup_stale_snapshots(os.path.dirname(out_path) or ".")
+    if stale and not args.quiet:
+        print(f"compress_db: removed {stale} stale snapshot temp file(s) "
+              f"from {os.path.dirname(out_path) or '.'}", flush=True)
 
     stopping = {"value": False}
 

@@ -706,7 +706,10 @@ default and compacts only when it removed rows; adjust it with
         --interval 120 --level 1
 
 Both use `VACUUM INTO` for a consistent snapshot, compress it with zstd,
-and atomically replace the output. Level 1 is the default: on the 127 MB
+and atomically replace the output. The temporary `.db-snapshot-*.db` file
+and its SQLite sidecars are removed after each attempt, and both entry
+points delete stale ones left by a killed process at startup. Level 1 is
+the default: on the 127 MB
 test database it made a 109 MB snapshot and a 47 MB file in well under a
 second; level 3 saved only ~3 MB for several times the CPU. Level 1 is the
 right tradeoff for a continuously refreshed file. A Raspberry Pi will take

@@ -55,6 +55,41 @@ def _level(value) -> int:
         return DEFAULT_LEVEL
 
 
+def _remove_snapshot_files(snap: str):
+    """Remove a VACUUM INTO temp database and any SQLite sidecars."""
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        try:
+            os.unlink(snap + suffix)
+        except OSError:
+            pass
+
+
+def cleanup_stale_snapshots(directory: str, prefix: str = ".db-snapshot-"):
+    """Delete snapshot temps left behind by a killed/crashed writer.
+
+    ``snapshot_and_compress`` creates ``.db-snapshot-*.db`` in the output
+    directory and normally removes it (and SQLite's journal) in ``finally``.
+    A hard kill or power loss can leave the database and its sidecars, so
+    call this once at startup before a new writer begins.
+    """
+    try:
+        entries = list(os.scandir(directory))
+    except OSError:
+        return 0
+    removed = 0
+    for entry in entries:
+        if not entry.name.startswith(prefix):
+            continue
+        try:
+            if not entry.is_file(follow_symlinks=False):
+                continue
+            os.unlink(entry.path)
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
 def _compress_file(src: str, dst: str, level: int):
     """Stream ``src`` to ``dst``; the caller handles the atomic replace."""
     tmp = dst + ".tmp"
@@ -105,7 +140,7 @@ def snapshot_and_compress(db_path: str, out_path: str,
     fd, snap = tempfile.mkstemp(prefix=".db-snapshot-", suffix=".db",
                                 dir=out_dir)
     os.close(fd)
-    os.unlink(snap)          # VACUUM INTO refuses an existing file
+    _remove_snapshot_files(snap)  # VACUUM INTO refuses an existing file
     try:
         uri = f"file:{db_path}?mode=ro"
         con = sqlite3.connect(uri, uri=True, timeout=timeout)
@@ -118,7 +153,4 @@ def snapshot_and_compress(db_path: str, out_path: str,
         after = os.path.getsize(out_path)
         return before, after, time.monotonic() - started
     finally:
-        try:
-            os.unlink(snap)
-        except OSError:
-            pass
+        _remove_snapshot_files(snap)
