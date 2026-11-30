@@ -238,7 +238,6 @@ DEFAULT_JSONL_FILE = "minecraft_servers.json"
 USER_LOG_FILE = "user_log.json"
 SERVER_MONITOR_FILE = "server_monitor_log.json"
 DEFAULT_MONITOR_INTERVAL = 60
-CRACKED_CACHE_FILE = "known_cracked_servers.json"
 CRACKED_LOG_FILE = "cracked_scan.log"
 WHITELIST_LOG_FILE = "whitelist_scan.log"
 CRACKED_VERIFY_WORKERS = 50
@@ -275,7 +274,6 @@ MAX_ICON_CACHE_ENTRIES = 512
 # spin forever (negative numbers never reach zero when shifted right).
 MAX_VARINT_VALUE = 0x7FFFFFFF
 
-_CRACKED_CACHE_LOCK = threading.Lock()
 _WHITELIST_LOG_LOCK = threading.Lock()
 _SERVER_DB_LOCK = threading.Lock()
 HISTORY_PRUNE_INTERVAL = 3600
@@ -457,69 +455,12 @@ def set_whitelist_proxy_mode(enabled):
 def whitelist_proxy_mode():
     return _WHITELIST_USE_PROXIES
 
-def _load_cracked_cache():
-    if not os.path.exists(CRACKED_CACHE_FILE):
-        return {}
-    try:
-        with open(CRACKED_CACHE_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
-
-_CRACKED_CACHE = _load_cracked_cache()
-
 class MinecraftSessionError(Exception):
     pass
 
-def _save_cracked_cache_locked():
-    try:
-        with open(CRACKED_CACHE_FILE, "w", encoding="utf-8") as f:
-            json.dump(_CRACKED_CACHE, f, indent=2)
-    except Exception:
-        pass
-
-def get_cached_cracked_entry(ip_port):
-    with _CRACKED_CACHE_LOCK:
-        entry = _CRACKED_CACHE.get(ip_port)
-        return dict(entry) if entry else None
-
-def remove_cached_cracked_entry(ip_port):
-    """Drop a stale cracked verdict after a definitive online-mode probe."""
-    with _CRACKED_CACHE_LOCK:
-        if _CRACKED_CACHE.pop(ip_port, None) is not None:
-            _save_cracked_cache_locked()
-
-def record_cracked_server(ip_port, message="", extra=None):
+def record_cracked_server(ip_port, message=""):
+    """Record a definitive cracked verdict in servers.db and the cracked log."""
     message = sanitize_motd(message or "")[:500]
-    data = {
-        "message": message,
-        "first_seen": time.time(),
-        "last_seen": time.time()
-    }
-    if isinstance(extra, dict):
-        try:
-            players = max(0, min(int(extra.get("players", 0) or 0),
-                                 MAX_COUNTED_PLAYERS))
-        except Exception:
-            players = 0
-        try:
-            max_players = max(0, min(int(extra.get("max_players", 0) or 0),
-                                     MAX_COUNTED_PLAYERS))
-        except Exception:
-            max_players = 0
-        data.update({
-            "motd": sanitize_motd(extra.get("motd", ""))[:MAX_MOTD_CHARS],
-            "version": sanitize_motd(extra.get("version", ""))[:MAX_VERSION_CHARS],
-            "players": players,
-            "max_players": max_players
-        })
-    with _CRACKED_CACHE_LOCK:
-        existing = _CRACKED_CACHE.get(ip_port)
-        if existing:
-            data["first_seen"] = existing.get("first_seen", data["first_seen"])
-        _CRACKED_CACHE[ip_port] = data
-        _save_cracked_cache_locked()
     try:
         ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
         line = f"{ts} | {ip_port} | {display_text(message, 500) or 'CRACKED'}\n"
@@ -1073,6 +1014,49 @@ def unset_server_cracked(ip_port, message=""):
         finally:
             con.close()
     _notify_server_db_tab()
+
+
+def stored_cracked_verdicts(ip_ports):
+    """Bulk cracked verdicts from servers.db: ``{ip: True/False/None}``.
+
+    Missing rows are simply absent from the result.  Used by the Python GUI
+    to show stored verdicts and to skip probes it already has an answer for.
+    """
+    _ensure_server_db()
+    wanted = []
+    seen = set()
+    for raw in ip_ports or []:
+        ip = strict_ip_port(raw)
+        if not ip or ip in seen:
+            continue
+        seen.add(ip)
+        wanted.append(ip)
+    states = {}
+    if not wanted:
+        return states
+    with _SERVER_DB_LOCK:
+        con = _server_db_connect()
+        try:
+            for start in range(0, len(wanted), 500):
+                chunk = wanted[start:start + 500]
+                marks = ",".join("?" * len(chunk))
+                cur = con.execute(
+                    f"SELECT ip_port, cracked FROM server_state"
+                    f" WHERE ip_port IN ({marks})", chunk)
+                for ip, value in cur.fetchall():
+                    state = db_format.cracked_state(value)
+                    states[ip] = None if state is None else bool(state)
+        finally:
+            con.close()
+    return states
+
+
+def stored_cracked_verdict(ip_port):
+    """Stored cracked state for one server: True, False, or None."""
+    ip = strict_ip_port(ip_port)
+    if not ip:
+        return None
+    return stored_cracked_verdicts([ip]).get(ip)
 
 
 def update_server_whitelist(ip_port, whitelist_label):
@@ -4567,18 +4551,21 @@ def _probe_cracked_entry(entry):
 def run_cracked_verifier_async(entries, callback, progress_cb=None):
     """
     entries: list of ping_server dicts.
-    callback(entry, result, message, was_cached) invoked from the worker thread.
+    callback(entry, result, message, already_known) invoked from the worker thread.
     progress_cb(done, total) invoked after each entry is processed.
     """
     def worker():
         total = len(entries)
         completed = 0
         pending = []
+        known = stored_cracked_verdicts(
+            [entry.get("ip") for entry in entries])
         for entry in entries:
             ip = entry.get("ip")
-            cached = get_cached_cracked_entry(ip)
-            if cached:
-                callback(entry, True, cached.get("message") or "Cached cracked server", True)
+            if known.get(ip) is True:
+                callback(entry, True,
+                         "Cracked verdict already stored in servers.db",
+                         True)
                 completed += 1
                 if progress_cb:
                     progress_cb(completed, total)
@@ -4595,7 +4582,7 @@ def run_cracked_verifier_async(entries, callback, progress_cb=None):
                 except Exception as exc:
                     result, message = None, str(exc)
                 if result is True:
-                    record_cracked_server(entry.get("ip"), message, extra=entry)
+                    record_cracked_server(entry.get("ip"), message)
                 else:
                     try:
                         label = "No" if result is False else "Unknown"
@@ -5331,6 +5318,7 @@ def recheck_cracked_ips(entries, progress_cb=None, stop_event=None,
         parsed.append((ip, protocol))
     if not parsed:
         return []
+    known = stored_cracked_verdicts([ip for ip, _protocol in parsed])
     try:
         workers = int(workers or CRACKED_VERIFY_WORKERS)
     except Exception:
@@ -5359,16 +5347,14 @@ def recheck_cracked_ips(entries, progress_cb=None, stop_event=None,
             try:
                 if result is True:
                     # Definitive offline-mode login. Refresh the DB verdict;
-                    # only add a new cache entry/log line when this server was
-                    # not already known as cracked.
-                    if get_cached_cracked_entry(ip):
+                    # only add a log line when this server was not already
+                    # recorded as cracked in servers.db.
+                    if known.get(ip) is True:
                         update_server_cracked(ip, "Yes", message or "")
                     else:
                         record_cracked_server(
                             ip, message or "CRACKED (login success)")
                 elif result is False:
-                    # A previously cached cracked verdict is now disproven.
-                    remove_cached_cracked_entry(ip)
                     update_server_cracked(ip, "No", message or "")
             except Exception:
                 pass
@@ -5769,9 +5755,8 @@ def _probe_whitelist_entry(entry, account, proxy=None):
         return result, message
     if whitelist_login_showed_offline(message):
         # The server let an offline login through: by definition cracked,
-        # even when the status-ping heuristic said otherwise. Record it in
-        # the DB + cracked cache (extra=None so cached MOTD/version survive)
-        # and flag the entry so result tables refresh the live row.
+        # even when the status-ping heuristic said otherwise.  Record it in
+        # servers.db and flag the entry so result tables refresh the live row.
         try:
             record_cracked_server(ip, "CRACKED (offline login accepted during whitelist check)")
         except Exception:
@@ -5983,9 +5968,9 @@ def check_selected_cracked(parent, tree):
             tree.set(iid, "cracked", "Queued")
     if not entries:
         return
-    def on_update(entry, result, message, was_cached):
-        if was_cached or result is True:
-            label = "Yes (cached)" if was_cached else "Yes"
+    def on_update(entry, result, message, already_known):
+        if already_known or result is True:
+            label = "Yes"
         elif result is False:
             label = "No"
         else:
@@ -8729,7 +8714,7 @@ def verify_monitor_cracked_result(result):
     probe_result = None
     message = ""
     checked_at = time.time()
-    cached_before_probe = get_cached_cracked_entry(ip)
+    stored_before_probe = stored_cracked_verdict(ip)
 
     try:
         host, port = split_host_port(ip)
@@ -8741,25 +8726,30 @@ def verify_monitor_cracked_result(result):
         result["cracked"] = True
         result["cracked_message"] = message or "CRACKED"
         result["cracked_last_check"] = checked_at
-        if not cached_before_probe:
-            record_cracked_server(ip, result["cracked_message"], extra=result)
+        if stored_before_probe is not True:
+            record_cracked_server(ip, result["cracked_message"])
         return result
 
     if probe_result is False:
         result["cracked"] = False
         result["cracked_message"] = message or "ONLINE-MODE"
         result["cracked_last_check"] = checked_at
+        if stored_before_probe is not False:
+            try:
+                update_server_cracked(ip, "No", result["cracked_message"])
+            except Exception:
+                pass
         return result
 
     # A status-sample hint is not authoritative: mixed samples are normal on
     # online-mode servers behind proxies, so an inconclusive login probe
-    # leaves the verdict unchanged instead of promoting the hint to cracked.
-
-    cached = cached_before_probe
-    if cached:
-        cached_message = cached.get("message") or "Cached cracked server"
-        result["cracked"] = True
-        result["cracked_message"] = f"{message}; cached fallback: {cached_message}" if message else f"Cached fallback: {cached_message}"
+    # leaves the stored verdict unchanged instead of promoting the hint.
+    if stored_before_probe is not None:
+        label = "cracked" if stored_before_probe else "online-mode"
+        result["cracked"] = stored_before_probe
+        result["cracked_message"] = (
+            f"{message}; stored verdict: {label}" if message
+            else f"Stored verdict: {label}")
         result["cracked_last_check"] = checked_at
         return result
 
@@ -10410,9 +10400,11 @@ class NetworkScanTab(QtBaseMixin, QWidget):
                     if pre_version and not version_filter_allows(r.get("version", ""), pre_version):
                         return
                     if check_cracked:
-                        cached = get_cached_cracked_entry(r["ip"])
-                        if cached:
-                            cracked_text = "Yes (cached)"
+                        stored = stored_cracked_verdict(r["ip"])
+                        if stored is True:
+                            cracked_text = "Yes"
+                        elif stored is False:
+                            cracked_text = "No"
                         elif r.get("cracked"):
                             cracked_text = "Yes?"
                         else:
@@ -10808,11 +10800,11 @@ class NetworkScanTab(QtBaseMixin, QWidget):
                     if not entries and not check_whitelist:
                         go_idle()
 
-                    def handle_cracked_update(entry, result, message, was_cached):
+                    def handle_cracked_update(entry, result, message, already_known):
                         if cracked_job != self._cracked_job_id:
                             return
-                        if was_cached or result is True:
-                            label = "Yes (cached)" if was_cached else "Yes"
+                        if already_known or result is True:
+                            label = "Yes"
                         elif result is False:
                             label = "No"
                         else:
@@ -13119,9 +13111,11 @@ class ShodanTab(QWidget, QtBaseMixin):
                     whitelist_text = "Queued" if check_whitelist else "-"
                     queue_candidate = None
                     if only_cracked:
-                        cached = get_cached_cracked_entry(r["ip"])
-                        if cached:
-                            cracked_text = "Yes (cached)"
+                        stored = stored_cracked_verdict(r["ip"])
+                        if stored is True:
+                            cracked_text = "Yes"
+                        elif stored is False:
+                            cracked_text = "No"
                         else:
                             cracked_text = "Queued"
                             queue_candidate = r
@@ -13185,14 +13179,14 @@ class ShodanTab(QWidget, QtBaseMixin):
                     with pending_lock:
                         verify_entries = list(pending_entries)
 
-                    def handle_update(entry, result, message, was_cached):
+                    def handle_update(entry, result, message, already_known):
                         if current_job != self._cracked_job_id:
                             return
                         ip = entry.get("ip")
 
                         def ui():
-                            if was_cached or result is True:
-                                label = "Yes (cached)" if was_cached else "Yes"
+                            if already_known or result is True:
+                                label = "Yes"
                                 self._update_scan_row_cracked(ip, label)
                             else:
                                 self._remove_scan_row(ip)
@@ -13798,9 +13792,11 @@ class JSONTab(QWidget, QtBaseMixin):
                     whitelist_text = "Queued" if check_whitelist else "-"
                     queue_candidate = None
                     if only_cracked:
-                        cached = get_cached_cracked_entry(r['ip'])
-                        if cached:
-                            cracked_text = "Yes (cached)"
+                        stored = stored_cracked_verdict(r['ip'])
+                        if stored is True:
+                            cracked_text = "Yes"
+                        elif stored is False:
+                            cracked_text = "No"
                         else:
                             cracked_text = "Queued"
                             queue_candidate = r
@@ -13853,14 +13849,14 @@ class JSONTab(QWidget, QtBaseMixin):
                     with pending_lock:
                         verify_entries = list(pending_entries)
 
-                    def handle_update(entry, result, message, was_cached):
+                    def handle_update(entry, result, message, already_known):
                         if current_job != self._cracked_job_id:
                             return
                         ip = entry.get("ip")
 
                         def ui():
-                            if was_cached or result is True:
-                                label = "Yes (cached)" if was_cached else "Yes"
+                            if already_known or result is True:
+                                label = "Yes"
                                 self._update_scan_row_cracked(ip, label)
                             else:
                                 self._remove_scan_row(ip)

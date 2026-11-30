@@ -25,7 +25,6 @@ netdb-notes.sqlite3-shm
 minecraft_servers.json
 user_log.json
 server_monitor_log.json
-known_cracked_servers.json
 cracked_scan.log
 whitelist_scan.log
 mc_accounts.json

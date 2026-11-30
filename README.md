@@ -65,7 +65,7 @@ When masscan reports insufficient privileges and `sudo` is available (Linux/macO
 
 #### Cracked column
 
-The result table has a CRACKED column. The status ping seeds a likely verdict for a newly seen server (a sampled player's UUID matching the offline-mode UUID for its name), but it never overwrites an existing verdict: an online-mode proxy can expose offline UUIDs while still requiring Mojang auth. A click on `Check Cracked` login-probes selected rows for confirmation (`Yes`, `No`, `Unknown`; previously seen servers show `Yes (cached)` from `known_cracked_servers.json`). A blank cell means unset/unknown; a transient whitelist kick such as "server starting, please reconnect" unsets it instead of guessing. A whitelist or login-plugin kick before encryption is treated as unknown rather than cracked, because online-mode proxies can reject at that stage too. A status scan never changes an existing value; only an explicit cracked probe does (`Check Cracked`, the CLI `--recheck-cracked`, the Rust viewer's **Recheck cracked**, or continuous mode's bounded auto-recheck), and all of them use the same minimal login handshake. The column is sortable. Older databases may contain heuristic cracked guesses written by status pings; on startup those non-authoritative `cracked=1` rows are reset once to unknown (explicit checker verdicts are kept), so old false positives stop showing as **Cracked**.
+The result table has a CRACKED column. The status ping seeds a likely verdict for a newly seen server (a sampled player's UUID matching the offline-mode UUID for its name), but it never overwrites an existing verdict: an online-mode proxy can expose offline UUIDs while still requiring Mojang auth. A click on `Check Cracked` login-probes selected rows for confirmation (`Yes`, `No`, `Unknown`; previously stored verdicts are read from `servers.db`). A blank cell means unset/unknown; a transient whitelist kick such as "server starting, please reconnect" unsets it instead of guessing. A whitelist or login-plugin kick before encryption is treated as unknown rather than cracked, because online-mode proxies can reject at that stage too. A status scan never changes an existing value; only an explicit cracked probe does (`Check Cracked`, the CLI `--recheck-cracked`, the Rust viewer's **Recheck cracked**, or continuous mode's bounded auto-recheck), and all of them use the same minimal login handshake. The column is sortable. Older databases may contain heuristic cracked guesses written by status pings; on startup those non-authoritative `cracked=1` rows are reset once to unknown (explicit checker verdicts are kept), so old false positives stop showing as **Cracked**.
 
 ### Whitelist verification
 
@@ -104,7 +104,7 @@ The result table has a CRACKED column. The status ping seeds a likely verdict fo
 ### Server classification
 
 - Detects likely cracked or offline-mode servers through status data and optional login probing.
-- Caches cracked-server results in known_cracked_servers.json.
+- Stores cracked-server verdicts in `servers.db`; there is no separate JSON cache.
 - Supports cracked-server filtering in applicable result workflows.
 
 ### Lists and logs
@@ -311,9 +311,8 @@ response. An Encryption Request proves online mode (`No`), and Login
 Success without encryption proves cracked/offline mode (`Yes`). A whitelist,
 plugin, throttle, or version kick before encryption is inconclusive
 (`Unknown`) and leaves the stored verdict untouched; timeouts are also
-ignored. Both definitive results update `servers.db` and keep
-`known_cracked_servers.json` consistent (a disproven cracked cache entry is
-removed). The stored protocol is reused, so no status ping is needed.
+ignored. Both definitive results update the cracked column in `servers.db`.
+The stored protocol is reused, so no status ping is needed.
 
 `--download-db` asks the shared server for direct SQLite snapshots
 (`GET /api/db` and `/api/notes/db`, compacted with `VACUUM INTO`) and
@@ -628,8 +627,8 @@ in the database's directory and reloads the table when it finishes. This
 is the minimal login handshake, not a status ping: Encryption Request marks
 the row **No**, Login Success without encryption marks it **Yes**, and a
 whitelist/plugin/throttle kick or timeout stays **Unknown** and leaves the
-existing value alone. Definitive verdicts update `servers.db` and the
-cracked cache.
+existing value alone. Definitive verdicts update the cracked column in
+`servers.db`.
 
 ### Recheck whitelist
 
