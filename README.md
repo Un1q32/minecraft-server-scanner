@@ -690,6 +690,10 @@ place). The same row selection feeds
 one per line. Offline-mode servers are
 answered without an account; online-mode probes rotate the accounts stored
 in `mc_accounts.json`, exactly like the GUI's Check Whitelist button.
+Mojang sessionserver rate limits (HTTP 429/503) are detected automatically:
+the probe retries the same server with another stored account. If only one
+account exists, or a second account is also rate-limited, that server keeps
+its previous whitelist verdict instead of being marked unknown.
 
 ## Web DB viewer (`webui`)
 

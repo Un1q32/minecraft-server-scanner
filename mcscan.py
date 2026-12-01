@@ -498,7 +498,8 @@ def cmd_recheck_whitelist(ips):
 
     def on_update(entry, result, message):
         label = scanner.whitelist_result_label(result, message)
-        scanner.update_server_whitelist(entry.get("ip"), label)
+        if not scanner.whitelist_login_rate_limited(message):
+            scanner.update_server_whitelist(entry.get("ip"), label)
         print(f"  {entry.get('ip')}: {label}", flush=True)
 
     def progress(completed, total):

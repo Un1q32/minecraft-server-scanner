@@ -3755,13 +3755,13 @@ def ensure_minecraft_session_join(account, server_hash, cooldown=None, retries=N
             minecraft_join_server(account, server_hash, verify=False)
             return account
         except urllib.error.HTTPError as exc:
-            if exc.code == 429:
+            if exc.code in (429, 503):
                 if rate_attempts < retries:
                     rate_attempts += 1
                     time.sleep(cooldown)
                     continue
                 raise MinecraftSessionError(
-                    f"Mojang sessionserver rate limited join after {retries + 1} attempt(s)"
+                    f"Mojang sessionserver rate limited join (HTTP {exc.code})"
                 )
             if exc.code not in (401, 403):
                 raise
@@ -5539,8 +5539,8 @@ def whitelist_login_probe(host, port=25565, account=None, protocol=None, proxy=N
         otherwise a random offline name.
       - Encryption Request means online-mode: the Mojang session join runs on
         this same connection (still spaced per account by WHITELIST_PROBE_DELAY
-        and still with the original 429 backoff, except the cooldown sleep
-        never holds the game connection open).
+        and fails fast on a Mojang 429/503 so the verifier can retry with a
+        different account, never holding the game connection open).
       - Anything else is answered without ever contacting Mojang.
     NeoForge/Forge warnings come from the version hint, login plugin channels
     and disconnect text (plus status data when a status ping was needed).
@@ -5577,10 +5577,10 @@ def whitelist_login_probe(host, port=25565, account=None, protocol=None, proxy=N
     def _single_login_attempt(current_protocol):
         """Open the single login connection.
 
-        Returns (result, message, action) where action is "done",
-        "retry_rate" (Mojang 429: caller sleeps with no open connection, then
-        retries with a fresh one) or "retry_version" (stale protocol: caller
-        refreshes via status, then retries once).
+        Returns (result, message, action) where action is "done" or
+        "retry_version" (stale protocol: caller refreshes via status, then
+        retries once). A Mojang rate limit comes back as "done" with a
+        rate-limit message so the verifier can retry another account.
         """
         use_auth_start = bool(account is not None and account.get("uuid"))
         # A second connection is only ever opened for UUID-less imports
@@ -5673,10 +5673,16 @@ def whitelist_login_probe(host, port=25565, account=None, protocol=None, proxy=N
                                 detail = exc.read().decode("utf-8", errors="replace")[:180]
                             except Exception:
                                 detail = ""
+                            if exc.code in (429, 503):
+                                return None, append_mod_warning(
+                                    f"Mojang sessionserver rate limited join (HTTP {exc.code})",
+                                    mod_warning), "done"
                             return None, append_mod_warning(f"Mojang join failed: HTTP {exc.code}" + (f": {detail}" if detail else ""), mod_warning), "done"
                         except MinecraftSessionError as exc:
                             if "rate limited" in str(exc).lower():
-                                return None, f"Mojang sessionserver rate limited join ({exc})", "retry_rate"
+                                return None, append_mod_warning(
+                                    f"Mojang sessionserver rate limited join ({exc})",
+                                    mod_warning), "done"
                             return None, append_mod_warning(f"Auth/session failed before server login ({exc})", mod_warning), "done"
                         mojang_used = True
                         encrypted_secret = _rsa_encrypt(public_key, shared_secret)
@@ -5758,17 +5764,8 @@ def whitelist_login_probe(host, port=25565, account=None, protocol=None, proxy=N
             return None, append_mod_warning("Whitelist probe ended unexpectedly", mod_warning), "done"
         return None, append_mod_warning("Minecraft profile UUID is missing; test the token first", mod_warning), "done"
 
-    rate_attempt = 0
     while True:
         result, message, action = _single_login_attempt(protocol)
-        if action == "retry_rate" and rate_attempt < MOJANG_JOIN_RETRIES:
-            # Same budget as the old join retries, but the cooldown sleep
-            # happens with no game connection open, and the retry uses one
-            # fresh single connection (safe for Paper-style throttles).
-            rate_attempt += 1
-            if MOJANG_RATE_LIMIT_COOLDOWN > 0:
-                time.sleep(MOJANG_RATE_LIMIT_COOLDOWN)
-            continue
         if action == "retry_version" and not did_fresh_status:
             try:
                 protocol, _, _, status_data = get_server_status_full(host, port, proxy=proxy)
@@ -5818,6 +5815,20 @@ def whitelist_login_showed_offline(message):
     low = (message or "").lower()
     return ("[offline-mode" in low
             or "offline login accepted" in low)
+
+
+def whitelist_login_rate_limited(message):
+    """True when the whitelist probe could not authenticate because Mojang
+    rate-limited the sessionserver. Such a result must not change the stored
+    whitelist verdict.
+
+    Require Mojang context so unrelated server throttling/kick text that
+    happens to say "rate limited" is not mistaken for an auth rate limit.
+    """
+    low = (message or "").lower()
+    if "mojang" in low and ("rate limit" in low or "rate-limit" in low):
+        return True
+    return bool(re.search(r"mojang join failed: http (429|503)", low))
 
 
 def _probe_whitelist_entry(entry, account, proxy=None):
@@ -5955,6 +5966,10 @@ def log_whitelist_probe(entry, result, message, account=None, scrub=None):
                 f.write(line)
     except Exception:
         pass
+    if whitelist_login_rate_limited(message):
+        # Mojang rate-limited the auth attempt: this says nothing about the
+        # server's whitelist, so leave the stored verdict untouched.
+        return
     try:
         update_server_whitelist(entry.get("ip", ""), whitelist_db_label(result, message, redact_name, uuid))
     except Exception:
@@ -6086,7 +6101,9 @@ def run_whitelist_verifier_async(entries, account, callback, progress_cb=None, w
     Cracked (offline-mode) servers are answered by the offline-first probe
     without Mojang auth, so they run fully parallel with no throttle. Only
     online-mode servers take the Mojang path, which is still spaced by
-    WHITELIST_PROBE_DELAY with the original sessionserver 429 backoff.
+    WHITELIST_PROBE_DELAY. A Mojang 429/503 rate limit is retried with a
+    different stored account; if the only account is rate-limited, or a second
+    account is also rate-limited, the server keeps its previous verdict.
 
     There is no active account: each entry takes the next stored account in
     rotation (the passed account is only a fallback when storage is empty).
@@ -6114,12 +6131,39 @@ def run_whitelist_verifier_async(entries, account, callback, progress_cb=None, w
     pool = get_all_mc_accounts() or ([account] if account else [])
 
     def _one(entry):
-        acc = next_mc_account(pool)
-        try:
-            result, message = _probe_whitelist_entry(entry, acc)
-        except Exception as exc:
-            result, message = None, str(exc)
-        log_whitelist_probe(entry, result, message, account=acc)
+        tried = set()
+        rate_hits = 0
+        account_used = None
+        result, message = None, ""
+        usable = [a for a in pool if a and a.get("access_token")]
+        if not usable:
+            try:
+                result, message = _probe_whitelist_entry(entry, None)
+            except Exception as exc:
+                result, message = None, str(exc)
+        else:
+            while True:
+                account = next_mc_account(pool)
+                if account is None:
+                    break
+                key = _account_key(account)
+                if key in tried:
+                    break
+                tried.add(key)
+                account_used = account
+                try:
+                    result, message = _probe_whitelist_entry(entry, account)
+                except Exception as exc:
+                    result, message = None, str(exc)
+                if whitelist_login_rate_limited(message):
+                    rate_hits += 1
+                    if rate_hits >= 2 or len(tried) >= len(usable):
+                        break
+                    continue
+                if _is_token_auth_failure(message) and len(tried) < len(usable):
+                    continue
+                break
+        log_whitelist_probe(entry, result, message, account=account_used)
         try:
             callback(entry, result, message)
         except Exception:
@@ -6204,6 +6248,8 @@ def run_bulk_whitelist_verifier_async(entries, accounts, proxies, callback, prog
             account_used = None
             result, message = None, ""
             local_tried = set()
+            rate_hits = 0
+            rate_message = ""
             if not accounts:
                 # No tokens at all: offline (cracked) servers still resolve
                 # without Mojang auth; online-mode hits report missing auth.
@@ -6215,7 +6261,9 @@ def run_bulk_whitelist_verifier_async(entries, accounts, proxies, callback, prog
                 while True:
                     account = _next_account(local_tried)
                     if account is None:
-                        if result is None:
+                        if rate_message:
+                            result, message = None, rate_message
+                        elif result is None:
                             result, message = None, "No usable tokens left (all excluded for auth failure)"
                         break
                     key = _account_key(account)
@@ -6225,6 +6273,15 @@ def run_bulk_whitelist_verifier_async(entries, accounts, proxies, callback, prog
                         result, message = _probe_whitelist_entry(entry, account, proxy=proxy)
                     except Exception as exc:
                         result, message = None, str(exc)
+                    if whitelist_login_rate_limited(message):
+                        # Mojang rate-limited this account. Try a different
+                        # one, but leave the stored whitelist verdict alone
+                        # after the second rate limit (or when none are left).
+                        rate_hits += 1
+                        rate_message = message
+                        if rate_hits >= 2:
+                            break
+                        continue
                     if _is_token_auth_failure(message):
                         # token is bad for Mojang auth -> exclude it and retry this
                         # same server with a different token.
