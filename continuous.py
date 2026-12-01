@@ -697,7 +697,7 @@ def run_round(ranges, ports, *, rate, wait, scan_duration, stop_event,
     lock = threading.Lock()
 
     def emit(result):
-        if not result:
+        if not result or result.get("duplicate"):
             return
         with lock:
             results.append(result)
@@ -908,6 +908,8 @@ def _classify_one(before, result, now=None, known_signatures=None,
         return None
     if not ip_port:
         return None
+    if result.get("duplicate"):
+        return None
     now = now or _now()
     seen = before.get(ip_port)
     if seen is not None:
@@ -947,6 +949,8 @@ def _classify(before, results, known_signatures=None, signature_last_seen=None):
         except Exception:
             continue
         if not ip_port:
+            continue
+        if result.get("duplicate"):
             continue
         seen = before.get(ip_port)
         if seen is not None:

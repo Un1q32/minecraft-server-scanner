@@ -352,7 +352,11 @@ After each normal round the strategy is scored as new servers per hour,
 the default port count 5× (they last longer), a server unseen for a week
 that answers again counts 0.1×. New ports that merely repeat a server
 already known on that host (same MOTD/version/protocol) are ignored, so a
-port-spray/NAT artifact cannot inflate a strategy's score. Scores persist in `strategies.json`
+port-spray/NAT artifact cannot inflate a strategy's score. The scanner also
+checks that identity against `servers.db` before inserting a result: a new
+mirror port is flagged as a duplicate, not stored as a new row (the existing
+representative is refreshed instead), and excluded from the round counters
+and strategy score. Scores persist in `strategies.json`
 (`--state-file`); 90% of rounds take the best strategy, 10% explore a
 random one, and untried strategies go first so the empty case bootstraps
 with `slash0`.
@@ -693,11 +697,13 @@ If the database is maintained elsewhere, use `webui/compress_db.py` instead;
 it watches the DB/WAL mtimes and supports `--once` for a timer:
 
 Port-spray hosts (one backend answering on hundreds of ports) are merged in
-the shared DB automatically. `dbserver.py` runs the merge every 15 minutes by
-default and compacts only when it removed rows; adjust it with
-`--dedupe-every SECS` (0 disables it) or run a one-shot merge and exit with
-`--dedupe`. Local scanner DBs can be compacted the same way with
-`mcscan.py --dedupe`.
+the shared DB automatically. New scans already suppress a mirror port when
+the same host/signature is in `servers.db`, so the batch pass mainly clears
+rows written before that check or by older nodes. `dbserver.py` runs the
+merge every 15 minutes by default and compacts only when it removed rows;
+adjust it with `--dedupe-every SECS` (0 disables it) or run a one-shot merge
+and exit with `--dedupe`. Local scanner DBs can be compacted the same way
+with `mcscan.py --dedupe`.
 
     python3 webui/compress_db.py \
         --db /path/servers.db \

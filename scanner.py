@@ -748,6 +748,46 @@ def _record_server_result_locked(con, result, source, now):
     except Exception:
         source = "scan"
     protocol = sanitize_protocol(result.get("protocol"))
+
+    # Port mirrors: the same host answering with the same MOTD/version/
+    # protocol on several ports.  The batch dedupe pass uses this exact
+    # signature too.  If another row already represents the group, do not
+    # add (or keep refreshing) a duplicate, and flag the result so strategy
+    # scoring ignores it.
+    signature = db_format.dedupe_signature(motd, version, protocol)
+    canonical = None
+    # An empty MOTD/version is not enough identity to call another port a
+    # mirror; leave those for the batch dedupe pass.
+    if signature[0] or signature[1]:
+        try:
+            canonical = con.execute(
+                "SELECT ip_port FROM server_state"
+                " WHERE ip_port >= ? AND ip_port < ?"
+                " AND lower(trim(COALESCE(motd, ''))) = ?"
+                " AND lower(trim(COALESCE(version, ''))) = ?"
+                " AND COALESCE(CAST(protocol AS INTEGER), -1) = ?"
+                " ORDER BY ip_port LIMIT 1",
+                (host + ":", host + ";", signature[0], signature[1],
+                 signature[2]),
+            ).fetchone()
+        except Exception:
+            canonical = None
+    if canonical and canonical[0] != ip_port:
+        try:
+            result["duplicate"] = True
+            result["duplicate_of"] = canonical[0]
+        except Exception:
+            pass
+        # Refresh the existing representative instead of adding the mirror.
+        # The round still ignores this result for strategy scoring.
+        redirected = strict_ip_port(canonical[0])
+        if redirected:
+            ip_port = redirected
+            try:
+                host, port = split_host_port(ip_port)
+            except Exception:
+                pass
+
     # Only an authoritative cracked/whitelist probe may persist a verdict.
     if db_format.source_is_cracked_verdict(source):
         cracked = 1 if result.get("cracked") else None
@@ -8545,7 +8585,7 @@ def scan_servers_gui(servers, on_start=None, on_result=None, on_progress=None, l
             progress_done = done - len(fetched)
             for r in fetched:
                 progress_done += 1
-                if r:
+                if r and not r.get("duplicate"):
                     results.append(r)
                     line = format_result_line(
                         r['ip'], r['motd'], r['players'],
@@ -10499,7 +10539,7 @@ class NetworkScanTab(QtBaseMixin, QWidget):
                                 r = None
                             with lock:
                                 probed_n["n"] += 1
-                            if r:
+                            if r and not r.get("duplicate"):
                                 line = format_result_line(
                                     r['ip'], r['motd'], r['players'],
                                     r['max_players'], r['version'])

@@ -456,7 +456,11 @@ def _dedupe_chunks(values, size=500):
         yield values[start:start + size]
 
 
-def _dedupe_signature(motd, version, protocol):
+def dedupe_signature(motd, version, protocol):
+    """Identity used to recognise the same server on another port.
+
+    Shared by the batch dedupe pass and the scanner's per-result check.
+    """
     try:
         protocol = int(protocol)
     except Exception:
@@ -499,7 +503,9 @@ def deduplicate_ports(con, min_ports=DEDUPE_MIN_PORTS, mark_dirty=True):
     MOTD/version/protocol, with at least ``min_ports`` rows.  The
     representative prefers port 25565, then the most-seen port.  Duplicate
     history is removed (after preserving the group's first/last endpoints on
-    the representative) so VACUUM can reclaim the file space.
+    the representative) so VACUUM can reclaim the file space.  New scanner
+    results are already checked against this signature before insertion;
+    this pass also clears rows written by older nodes or before that check.
 
     The caller owns the transaction and must commit/rollback.  Returns a dict
     with groups/removed/inserted counts.
@@ -538,7 +544,7 @@ def deduplicate_ports(con, min_ports=DEDUPE_MIN_PORTS, mark_dirty=True):
         groups = {}
         for row in con.execute(f"SELECT * FROM {table}"):
             key = (_dedupe_host(row["ip_port"]),
-                   _dedupe_signature(row["motd"], row["version"], row["protocol"]))
+                   dedupe_signature(row["motd"], row["version"], row["protocol"]))
             groups.setdefault(key, []).append(row)
         work = [group for group in groups.values() if len(group) >= min_ports]
         if not work:
