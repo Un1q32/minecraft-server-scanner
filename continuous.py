@@ -83,6 +83,7 @@ OFFLINE_RESCAN_RECENT_SHARE = 0.75  # quota for 1-7 day old offline rows
 OFFLINE_RESCAN_FRESH_SHARE = 0.25   # quota for offline rows seen in the last day
 OFFLINE_RESCAN_RECENT_AGE = 7 * 86400
 OFFLINE_RESCAN_FRESH_AGE = 86400
+MISSING_VERIFY_MAX = 1000       # known online hosts checked after a sweep
 DEFAULT_FOUND = 1_000_000       # matscan's "never scored yet" seed
 PY_MAX_PROBES = 250_000         # refuse bigger rounds on the Python backend
 RANDOM_EXPLORE = 0.10
@@ -399,20 +400,25 @@ def rescan_targets(rows, tier):
 
 
 def rescan_targets_split(rows, tier):
-    """(online_targets, offline_targets) for the main rescan loop.
+    """(online_targets, offline_targets, online_hosts) for the main loop.
 
     The loop merges a bounded offline sample into the online target list so
-    both buckets are checked in the same sweep.
+    both buckets are checked in the same sweep.  ``online_hosts`` keeps the
+    exact known servers behind padded /20 targets so they can be verified
+    directly if the sweep does not see them.
     """
     online, offline = _rescan_rows(rows, tier)
     online_targets = _rows_to_targets(online, tier)
     offline_targets = _rows_to_targets(offline, tier, pad=False)
+    online_hosts = [str(row.get("ip_port", "")) for row in online
+                    if row.get("ip_port")]
     limit = tier.get("limit")
     if limit:
         limit = int(limit)
         online_targets = online_targets[:limit]
         offline_targets = offline_targets[:limit]
-    return online_targets, offline_targets
+        online_hosts = online_hosts[:limit]
+    return online_targets, offline_targets, online_hosts
 
 
 def _sample_offline(offline_targets, cap, now=None):
@@ -1559,16 +1565,19 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                 select_started = time.time()
                 online_targets = []
                 offline_targets = []
+                expected_online = set()
                 seen_online = set()
                 seen_offline = set()
                 for tier in (HIGH_RES_RESCAN_TIERS if high_res
                              else RESCAN_TIERS):
                     try:
-                        due_online, due_offline = rescan_targets_split(
+                        due_online, due_offline, due_hosts = rescan_targets_split(
                             before_rows, tier)
                     except Exception as exc:
                         print(f"  {tier['name']} failed: {exc}")
                         continue
+                    expected_online.update(
+                        host for host in due_hosts if host)
                     added_online = 0
                     for spec, port in due_online:
                         key = (spec, port)
@@ -1616,6 +1625,7 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                               f"{older_quota} >7d) into this rescan",
                               flush=True)
                 targets = online_targets + offline_sample
+                direct_targets = []
                 if targets:
                     # Keep per-target ports: group by port for the sweep.
                     by_port = {}
@@ -1630,7 +1640,6 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     # shared deadline a node with 40 known ports ran 40 x
                     # (scan_duration/2) = 6000s at the default settings.
                     processed_ports = 0
-                    direct_targets = []
                     direct_groups = 0
                     sweep_groups = []
                     # Split first: exact-target groups can then run while
@@ -1738,6 +1747,52 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                         status.stop()
                 else:
                     print("  nothing due")
+
+                # Masscan only reports open ports, so a known online server
+                # with a closed port never produces a failed handshake.
+                # Verify the exact hosts the sweep did not see, otherwise a
+                # dead row keeps occupying the online rescan budget forever.
+                if expected_online and not stop_event.is_set():
+                    seen_online_ips = {r.get("ip") for r in results if r}
+                    direct_checked = set(direct_targets)
+                    missing = sorted(expected_online - seen_online_ips
+                                     - direct_checked)
+                    if missing:
+                        remaining = rescan_deadline - time.monotonic()
+                        if remaining > 1:
+                            missing = missing[:MISSING_VERIFY_MAX]
+                            class _VerifyDeadline:
+                                def is_set(self):
+                                    return (stop_event.is_set()
+                                            or time.monotonic()
+                                            >= rescan_deadline)
+                            print(f"  verifying {len(missing)} known online "
+                                  f"target(s) not seen in the sweep...",
+                                  flush=True)
+                            status.start(f"round {rounds} verify missing")
+                            try:
+                                verified, _ = scanner.scan_servers_gui(
+                                    missing,
+                                    on_result=(lambda r, _line:
+                                               on_hit(r) if r else None),
+                                    stop_event=_VerifyDeadline(),
+                                    record_failures=True,
+                                    confirm_failures=True,
+                                    workers=max(1, min(
+                                        scanner.STATUS_WORKERS, 64)),
+                                    offline_counts=offline_counts)
+                                results.extend(verified)
+                                print(f"  verification: {len(verified)} "
+                                      f"responded", flush=True)
+                            except Exception as exc:
+                                print(f"  verification failed: {exc}",
+                                      flush=True)
+                            finally:
+                                status.stop()
+                        else:
+                            print(f"  verification: no time left for "
+                                  f"{len(missing)} missing known target(s)",
+                                  flush=True)
 
             elapsed = max(0.0, time.time() - started)
             new, new_def, revived = _classify(

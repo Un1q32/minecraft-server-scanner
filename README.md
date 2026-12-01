@@ -374,8 +374,11 @@ extra hosts are nearly free. Ports with only a handful of servers are
 collected into one Python handshake batch instead of starting a pool per
 port, and that exact-target batch runs alongside the masscan port sweeps
 so its timeouts overlap with the sweep waits. It uses a smaller worker
-pool so a Pi is not running two full handshake batches at once. masscan's
-port list is global, so per-IP ports cannot be combined
+pool so a Pi is not running two full handshake batches at once. After the
+sweeps, known online hosts that the sweep did not see are confirmed
+directly (up to 1000 per rescan round) so a server with a closed port can
+be marked offline instead of occupying the online rescan budget forever.
+masscan's port list is global, so per-IP ports cannot be combined
 into one masscan run without scanning a cartesian product of extra ports.
 The largest port group runs first.
 
