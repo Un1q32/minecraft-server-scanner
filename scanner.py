@@ -4333,6 +4333,15 @@ def account_rate_limit_remaining(account):
         return max(0.0, _ACCOUNT_COOLDOWN_UNTIL.get(key, 0.0) - time.monotonic())
 
 
+def account_mojang_remaining(account):
+    """Seconds before this account may contact Mojang again (0 when ready)."""
+    key = _account_key(account)
+    if not key:
+        return 0.0
+    with _WHITELIST_ONLINE_THROTTLE_LOCK:
+        return max(0.0, _MOJANG_ACCOUNT_NEXT.get(key, 0.0) - time.monotonic())
+
+
 def clear_account_rate_limits():
     """Forget all account cooldowns (used by tests/manual resets)."""
     with _ACCOUNT_COOLDOWN_LOCK:
@@ -4348,8 +4357,12 @@ def wait_for_whitelist_account(accounts, skip_keys=None, stop_event=None):
 
     Accounts in `skip_keys` (already tried for this server) are ignored.
     While every remaining candidate is in a rate-limit cooldown, this blocks
-    and sleeps until at least one becomes available. Returns [] only when no
-    candidate accounts remain at all, or when `stop_event` is set while
+    and sleeps until at least one becomes available. Among rate-limit-ready
+    accounts, prefer one whose 10-second Mojang timer has expired; if all are
+    still cooling, return only the soonest-ready one so an online probe waits
+    as little as the global timer allows. The Mojang timer never blocks
+    cracked probes: this function does not sleep for it. Returns [] only when
+    no candidate accounts remain at all, or when `stop_event` is set while
     waiting.
     """
     while True:
@@ -4366,7 +4379,14 @@ def wait_for_whitelist_account(accounts, skip_keys=None, stop_event=None):
                      for acc in candidates]
         ready = [acc for acc, left in remaining if left <= 0]
         if ready:
-            return ready
+            mojang = [(acc, account_mojang_remaining(acc))
+                      for acc in ready]
+            open_now = [acc for acc, left in mojang if left <= 0]
+            if open_now:
+                return open_now
+            soonest = min(left for _, left in mojang)
+            return [acc for acc, left in mojang
+                    if left <= soonest + 1e-6]
         delay = max(0.05, min(left for _, left in remaining))
         if stop_event is not None:
             if stop_event.wait(delay):
