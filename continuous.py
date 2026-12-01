@@ -1635,6 +1635,12 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     direct_error = []
                     direct_stop = threading.Event()
                     direct_started = False
+                    # Masscan handshakes already use STATUS_WORKERS.  Keep
+                    # the overlapping exact-target batch smaller so a slow
+                    # node does not get two full handshake pools at once.
+                    direct_workers = max(1, min(
+                        scanner.STATUS_WORKERS, 32,
+                        max(4, scanner.STATUS_WORKERS // 4)))
 
                     def run_direct_targets():
                         class _DirectDeadline:
@@ -1649,7 +1655,8 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                                            on_hit(r) if r else None),
                                 stop_event=_DirectDeadline(),
                                 record_failures=True,
-                                confirm_failures=True)
+                                confirm_failures=True,
+                                workers=direct_workers)
                             direct_results.extend(batch)
                         except Exception as exc:
                             direct_error.append(str(exc))

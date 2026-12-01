@@ -8516,7 +8516,8 @@ def fetch_server_favicon_bytes(entry):  # returns raw PNG bytes or None
 
 # GUI-friendly scan with streaming callbacks
 def scan_servers_gui(servers, on_start=None, on_result=None, on_progress=None, login_probe=False,
-                     stop_event=None, record_failures=False, confirm_failures=False):
+                     stop_event=None, record_failures=False, confirm_failures=False,
+                     workers=None):
     filtered = [s for s in servers if not is_ignored(s)]
     results, online_lines = [], []
     total, done = len(filtered), 0
@@ -8545,7 +8546,13 @@ def scan_servers_gui(servers, on_start=None, on_result=None, on_progress=None, l
 
     # More in-flight handshakes, but DB/user-log writes are batched so the
     # workers spend their time on the network instead of fsync per server.
-    workers = min(STATUS_WORKERS, max(1, total))
+    if workers is None:
+        workers = STATUS_WORKERS
+    try:
+        workers = int(workers)
+    except Exception:
+        workers = STATUS_WORKERS
+    workers = min(max(1, workers), max(1, total))
     executor = ThreadPoolExecutor(max_workers=workers)
     futures = {}
     stopped = False
