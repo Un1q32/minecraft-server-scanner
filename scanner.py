@@ -4356,14 +4356,13 @@ def wait_for_whitelist_account(accounts, skip_keys=None, stop_event=None):
     """Return the accounts that are ready for a whitelist probe.
 
     Accounts in `skip_keys` (already tried for this server) are ignored.
-    While every remaining candidate is in a rate-limit cooldown, this blocks
-    and sleeps until at least one becomes available. Among rate-limit-ready
-    accounts, prefer one whose 10-second Mojang timer has expired; if all are
-    still cooling, return only the soonest-ready one so an online probe waits
-    as little as the global timer allows. The Mojang timer never blocks
-    cracked probes: this function does not sleep for it. Returns [] only when
-    no candidate accounts remain at all, or when `stop_event` is set while
-    waiting.
+    An account is ready only when both its rate-limit cooldown and its
+    10-second Mojang timer have expired. While every remaining candidate is
+    cooling, this blocks and sleeps until at least one becomes available;
+    the caller cannot know whether the next server is cracked until it
+    connects, so it must wait for a usable account either way. Returns []
+    only when no candidate accounts remain at all, or when `stop_event` is
+    set while waiting.
     """
     while True:
         candidates = []
@@ -4375,18 +4374,13 @@ def wait_for_whitelist_account(accounts, skip_keys=None, stop_event=None):
             candidates.append(acc)
         if not candidates:
             return []
-        remaining = [(acc, account_rate_limit_remaining(acc))
-                     for acc in candidates]
+        remaining = [
+            (acc, max(account_rate_limit_remaining(acc),
+                      account_mojang_remaining(acc)))
+            for acc in candidates]
         ready = [acc for acc, left in remaining if left <= 0]
         if ready:
-            mojang = [(acc, account_mojang_remaining(acc))
-                      for acc in ready]
-            open_now = [acc for acc, left in mojang if left <= 0]
-            if open_now:
-                return open_now
-            soonest = min(left for _, left in mojang)
-            return [acc for acc, left in mojang
-                    if left <= soonest + 1e-6]
+            return ready
         delay = max(0.05, min(left for _, left in remaining))
         if stop_event is not None:
             if stop_event.wait(delay):

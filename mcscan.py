@@ -1136,8 +1136,9 @@ def main(argv=None):
         "--whitelist-loop", "--whitelist-continuous", dest="whitelist_loop",
         action="store_true",
         help="run forever, checking online DB servers whose whitelist status "
-             "is still blank; cracked probes run without delay and Mojang "
-             "contacts are throttled per account/IP; syncs periodically")
+             "is still blank; cracked results start no timers, Mojang "
+             "contacts are throttled per account/IP, and the loop waits for "
+             "an account when all are cooling; syncs periodically")
     parser.add_argument(
         "--whitelist-interval", type=float,
         default=0.0, metavar="SECS",

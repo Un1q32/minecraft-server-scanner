@@ -1039,15 +1039,16 @@ def run_whitelist_loop(*, interval=DEFAULT_WHITELIST_INTERVAL,
                        stop_event=None, max_checks=None, log=print):
     """Fill missing whitelist verdicts for online servers, slowly.
 
-    Servers are processed back-to-back. Cracked servers finish immediately
-    without touching Mojang; online-mode probes are paced inside the probe by
-    the per-account 10-second and global 5-second Mojang throttles. Only
-    ``online != 0`` rows with an empty whitelist column are selected, so
-    offline servers are never whitelist-checked. Rate-limited accounts are
-    skipped by the shared account cooldown in ``scanner``; when every account
-    is cooling the probe waits for the first one to recover. ``interval`` is
-    an optional extra gap between probes (default 0). The shared DB is synced
-    every ``sync_every`` seconds.
+    Servers are processed back-to-back while an account is ready. If every
+    account is in its 10-second Mojang cooldown, the loop waits for the
+    earliest one because it cannot know whether the next server is cracked
+    until it connects. A cracked server starts no timers, so the following
+    server can start immediately. Online-mode contacts also share a global
+    5-second limiter. Only ``online != 0`` rows with an empty whitelist
+    column are selected, so offline servers are never whitelist-checked.
+    Rate-limited accounts are skipped by the shared account cooldown in
+    ``scanner``. ``interval`` is an optional extra gap between probes
+    (default 0). The shared DB is synced every ``sync_every`` seconds.
     """
     try:
         interval = max(0.0, float(interval))

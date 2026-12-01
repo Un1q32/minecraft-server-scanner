@@ -484,10 +484,13 @@ backend skips rounds whose probe count exceeds its cap.
 Runs forever and fills in whitelist verdicts for servers that do not have
 one yet. It selects only rows that are marked online (`online != 0`) and
 whose whitelist column is empty, so offline servers are never probed.
-Servers are processed back-to-back: cracked servers return immediately and
-trigger no delay, while online-mode Mojang contacts are throttled to one
-per account every 10 seconds and one globally every 5 seconds. The timers
-run concurrently, so two accounts produce one online login every 5 seconds.
+Servers are processed back-to-back while an account is ready. If every
+account is in its 10-second Mojang cooldown, the loop waits for the
+earliest one before starting the next login, because it cannot know whether
+that server is cracked until it connects. A cracked server starts no
+timers, so the following server can start immediately. Online-mode Mojang
+contacts are also limited to one globally every 5 seconds. The timers run
+concurrently, so two accounts produce one online login every 5 seconds.
 The shared DB is synced every `--sync-every` seconds (default 300), so
 verdicts from other nodes are downloaded and this node's new verdicts are
 published. `--whitelist-interval` adds an optional extra gap between probes
@@ -728,7 +731,10 @@ Request records online-mode. A UUID-less imported account resolves its
 profile and reconnects once before authenticating. Mojang contacts are
 paced to one per account every 10 seconds and one globally every 5 seconds;
 the timers run concurrently, so two accounts give one online login every
-5 seconds. Cracked probes are never delayed by either timer.
+5 seconds. If every account is still cooling, a probe waits for one before
+starting because the server's mode is unknown until the handshake. A
+cracked result starts no new timers, so the next check can start
+immediately.
 Mojang sessionserver rate limits (HTTP 429/503) are detected automatically:
 the probe retries the same server with another stored account, and the
 rate-limited account is not used again for 60 seconds. If the next login
