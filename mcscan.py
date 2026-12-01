@@ -500,6 +500,7 @@ def cmd_rescan(ips):
                 first_failures, on_result=on_result,
                 record_failures=True,
                 workers=max(1, scanner.STATUS_WORKERS // 4),
+                timeout=scanner.STATUS_TIMEOUT * 2,
                 offline_counts=offline_counts)
             results.extend(verified)
     except scanner.ScanStopped:

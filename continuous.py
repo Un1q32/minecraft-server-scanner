@@ -1811,6 +1811,7 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                         stop_event=_VerifyDeadline(),
                         record_failures=True,
                         workers=max(1, scanner.STATUS_WORKERS // 4),
+                        timeout=scanner.STATUS_TIMEOUT * 2,
                         offline_counts=offline_counts)
                     results.extend(verified)
                 except Exception as exc:

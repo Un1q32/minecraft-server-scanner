@@ -401,8 +401,9 @@ After every round, continuous mode runs a verification phase. The normal
 scan no longer re-pings a failure inline: a host whose first status ping
 failed is queued for verification, and known online rows older than an hour
 that the round did not see are queued too. Verification retries up to 1000
-of the oldest candidates using one quarter of `MC_STATUS_WORKERS`, which is
-slower but much less likely to produce false offline rows. A server that
+of the oldest candidates using one quarter of `MC_STATUS_WORKERS` and
+twice `MC_STATUS_TIMEOUT`, which is slower but much less likely to produce
+false offline rows. A server that
 still fails there is marked offline; one that answers is refreshed normally.
 
 Every scan is time-boxed by `--scan-duration` (default 300s), so `slash0`
@@ -629,8 +630,9 @@ finishes. The job log follows the same 10-second / non-zero-exit rule as
 **Sync DB**. Status pings run with 256 workers by default; set
 `MC_STATUS_WORKERS` to tune that; `MC_STATUS_TIMEOUT` sets the per-connection
 timeout (default 3 seconds). Targets whose first ping fails are retried once
-in a verification pass at one quarter of that worker count before they are
-marked offline. Status pings connect to IPv4 literals without
+in a verification pass at one quarter of that worker count and twice the
+per-connection timeout before they are marked offline. Status pings connect
+to IPv4 literals without
 DNS, enable `TCP_NODELAY`, send the handshake in one write, and parse the
 response from one buffered read. Results are written to SQLite in
 batches and the User Log tab refresh is coalesced to at most every two
@@ -803,7 +805,8 @@ masscan sweep does not turn it off; an explicit rescan, monitor cycle, or
 other handshake that fails does. A failed status handshake is not retried
 inline: continuous mode queues it for the slower verification phase, and
 `mcscan.py --rescan` makes one verification pass at one quarter of the
-normal worker count before marking it offline. Failed attempts also zero
+normal worker count and twice the normal timeout before marking it offline.
+Failed attempts also zero
 `players_online` and clear `players_now`, so an offline row does not keep
 advertising players; `players_ever` is kept. They still do not add history
 points or move `last_seen` (which remains the last successful sighting).
