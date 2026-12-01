@@ -1614,20 +1614,64 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     processed_ports = 0
                     direct_targets = []
                     direct_groups = 0
+                    sweep_groups = []
+                    # Split first: exact-target groups can then run while
+                    # masscan sweeps the range groups instead of waiting for
+                    # every sweep and its timeouts to finish.
+                    for port, specs in sorted(
+                            by_port.items(), key=lambda kv: -len(kv[1])):
+                        direct = (len(specs) <= RESCAN_PY_MAX
+                                  and _estimate_probes(specs, [port])
+                                  <= RESCAN_PY_MAX)
+                        if direct:
+                            for spec in specs:
+                                direct_targets.append(f"{spec}:{port}")
+                            direct_groups += 1
+                        else:
+                            sweep_groups.append((port, specs))
 
-                    class _RescanDeadline:
-                        def is_set(self):
-                            return (stop_event.is_set()
-                                    or time.monotonic() >= rescan_deadline)
+                    direct_thread = None
+                    direct_results = []
+                    direct_error = []
+                    direct_stop = threading.Event()
+                    direct_started = False
+
+                    def run_direct_targets():
+                        class _DirectDeadline:
+                            def is_set(self):
+                                return (stop_event.is_set()
+                                        or direct_stop.is_set()
+                                        or time.monotonic() >= rescan_deadline)
+                        try:
+                            batch, _ = scanner.scan_servers_gui(
+                                direct_targets,
+                                on_result=(lambda r, _line:
+                                           on_hit(r) if r else None),
+                                stop_event=_DirectDeadline(),
+                                record_failures=True,
+                                confirm_failures=True)
+                            direct_results.extend(batch)
+                        except Exception as exc:
+                            direct_error.append(str(exc))
+
+                    if direct_targets and not stop_event.is_set():
+                        remaining = rescan_deadline - time.monotonic()
+                        if remaining > 1:
+                            where = ("alongside the sweep" if sweep_groups
+                                     else "in one Python batch")
+                            status.note(
+                                f"  checking {len(direct_targets)} exact "
+                                f"target(s) {where}...")
+                            direct_started = True
+                            direct_thread = threading.Thread(
+                                target=run_direct_targets, daemon=True)
+                            direct_thread.start()
 
                     try:
                         # Largest groups first: port 25565 usually holds most
                         # of the servers, so it should get the shared budget
-                        # before the long tail of tiny ports.  Tiny exact
-                        # groups are collected and checked in one Python pool
-                        # at the end instead of starting a pool per port.
-                        for port, specs in sorted(
-                                by_port.items(), key=lambda kv: -len(kv[1])):
+                        # before the long tail of tiny ports.
+                        for port, specs in sweep_groups:
                             if stop_event.is_set():
                                 break
                             remaining = rescan_deadline - time.monotonic()
@@ -1637,14 +1681,6 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                             # port, but never go past the shared deadline.
                             duration = min(
                                 max(30, scan_duration // 2), remaining)
-                            direct = (len(specs) <= RESCAN_PY_MAX
-                                      and _estimate_probes(specs, [port])
-                                      <= RESCAN_PY_MAX)
-                            if direct:
-                                for spec in specs:
-                                    direct_targets.append(f"{spec}:{port}")
-                                direct_groups += 1
-                                continue
                             batch, fatal = do_round(
                                 specs, [port], duration=duration,
                                 on_hit=on_hit, log=status.note,
@@ -1652,33 +1688,26 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                             results.extend(batch)
                             processed_ports += 1
                             if fatal:
+                                direct_stop.set()
+                                if direct_thread is not None:
+                                    direct_thread.join()
                                 _sync_now(url, token)
                                 return 1
-                        if direct_targets and not stop_event.is_set():
-                            remaining = rescan_deadline - time.monotonic()
-                            if remaining > 1:
-                                status.note(
-                                    f"  checking {len(direct_targets)} exact "
-                                    f"target(s) in one Python batch...")
-                                try:
-                                    batch, _ = scanner.scan_servers_gui(
-                                        direct_targets,
-                                        on_result=(lambda r, _line:
-                                                   on_hit(r) if r else None),
-                                        stop_event=_RescanDeadline(),
-                                        record_failures=True,
-                                        confirm_failures=True)
-                                    results.extend(batch)
-                                    processed_ports += direct_groups
-                                except Exception as exc:
-                                    status.note(
-                                        f"  exact-target batch failed: {exc}")
+                    finally:
+                        if direct_thread is not None:
+                            direct_thread.join()
+                        if direct_started:
+                            processed_ports += direct_groups
+                        if direct_results:
+                            results.extend(direct_results)
+                        if direct_error:
+                            status.note(
+                                f"  exact-target batch failed: {direct_error[0]}")
                         skipped_ports = len(by_port) - processed_ports
                         if skipped_ports > 0 and not stop_event.is_set():
                             status.note(
                                 f"  rescan time budget exhausted; skipped "
                                 f"{skipped_ports} port group(s)")
-                    finally:
                         status.stop()
                 else:
                     print("  nothing due")

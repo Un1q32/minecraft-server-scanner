@@ -372,7 +372,9 @@ into their `/20` so a rescan doesn't burst at known addresses; the
 Minecraft handshake, not the SYN sweep, dominates rescan time, so the
 extra hosts are nearly free. Ports with only a handful of servers are
 collected into one Python handshake batch instead of starting a pool per
-port. masscan's port list is global, so per-IP ports cannot be combined
+port, and that exact-target batch runs alongside the masscan port sweeps
+so its timeouts overlap with the sweep waits. masscan's port list is
+global, so per-IP ports cannot be combined
 into one masscan run without scanning a cartesian product of extra ports.
 The largest port group runs first.
 
