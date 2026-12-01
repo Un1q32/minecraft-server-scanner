@@ -78,6 +78,7 @@ The result table has a CRACKED column. The status ping seeds a likely verdict fo
 - Records whitelist probes in whitelist_scan.log.
 - Displays whitelisted, open, Velocity-proxy, unknown, authentication, timeout, and protocol-mismatch results.
 - Flags servers that reject direct joins because they sit behind a Velocity proxy as **Velocity** (the `velocity:player_info` login-plugin channel or a proxy kick), separate from open and whitelisted servers.
+- Runs a slow background filler (`--whitelist-loop`) that probes one online server with a blank whitelist verdict every few seconds.
 
 ### Minecraft accounts and tokens
 
@@ -297,6 +298,7 @@ migration, create or migrate that database with CPython first.
     python mcscan.py --scan 1.0.0.0/8 AS13335  # scan, print hits live, then sync
     python mcscan.py --export out.csv        # dump the full local DB as CSV
     python mcscan.py --continuous            # self-tuning forever scan
+    python mcscan.py --whitelist-loop        # slowly fill blank whitelist rows
     python mcscan.py --high-res              # rescan-focused, 5-minute player tier
     python mcscan.py --recheck-whitelist 1.2.3.4:25565  # probe whitelist status
     python mcscan.py --recheck-cracked 1.2.3.4:25565    # probe cracked/online mode
@@ -472,6 +474,28 @@ rescan-only rounds do not use the discovery scan space; pass `--shard I/N`
 if you still want a fixed slice. The
 deep-port strategies need masscan and root; without them the Python
 backend skips rounds whose probe count exceeds its cap.
+
+#### Whitelist filler loop
+
+    python mcscan.py --whitelist-loop
+    python mcscan.py --whitelist-loop --whitelist-interval 10 --sync-every 600
+
+Runs forever and fills in whitelist verdicts for servers that do not have
+one yet. It selects only rows that are marked online (`online != 0`) and
+whose whitelist column is empty, so offline servers are never probed, and
+it probes one server every `--whitelist-interval` seconds (default 5) to
+stay well under Mojang's rate limits. The shared DB is synced every
+`--sync-every` seconds (default 300), so verdicts from other nodes are
+downloaded and this node's new verdicts are published. It needs at least
+one usable account in `mc_accounts.json`.
+
+The account rotation and 60-second rate-limit cooldown from
+`--recheck-whitelist` apply here too. A rate-limited probe leaves the row
+blank so it can be tried again later; rows that already have any label
+(including `Unknown`) are not selected. Use `--recheck-whitelist` to force
+a recheck of specific rows, and `--rounds N` to stop after N probes for
+testing. This is a separate process, so it can run alongside
+`--continuous` on the same database.
 
 #### Running several machines
 

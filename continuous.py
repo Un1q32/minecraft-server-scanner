@@ -68,6 +68,8 @@ import scanner
 # --- tunables -------------------------------------------------------------
 DEFAULT_SCAN_DURATION = 300     # per-round time box (matscan: 5 min)
 DEFAULT_SYNC_EVERY = 300        # shared-DB sync cadence
+DEFAULT_WHITELIST_INTERVAL = 5.0  # seconds between whitelist-filler probes
+WHITELIST_IDLE_INTERVAL = 60.0    # poll for new blank rows when none are left
 DEFAULT_RESCAN_EVERY = 2        # normal rounds between rescan rounds
 HIGH_RES_RESCAN_SPACING = 1800  # --high-res: 30 minutes between rescans
 HIGH_RES_PLAYER_SPACING = 300   # --high-res: 5 minutes for servers with players
@@ -1030,6 +1032,119 @@ def _sync_now(url, token):
     except Exception:
         pass
     return True
+
+
+def run_whitelist_loop(*, interval=DEFAULT_WHITELIST_INTERVAL,
+                       sync_every=DEFAULT_SYNC_EVERY,
+                       stop_event=None, max_checks=None, log=print):
+    """Fill missing whitelist verdicts for online servers, slowly.
+
+    One server is probed every ``interval`` seconds (default 5), which keeps
+    Mojang sessionserver traffic gentle. Only ``online != 0`` rows with an
+    empty whitelist column are selected, so offline servers are never
+    whitelist-checked. Rate-limited accounts are skipped by the shared
+    account cooldown in ``scanner``; when every account is cooling the probe
+    waits for the first one to recover. The shared DB is synced every
+    ``sync_every`` seconds.
+    """
+    try:
+        interval = max(0.0, float(interval))
+    except Exception:
+        interval = DEFAULT_WHITELIST_INTERVAL
+    try:
+        sync_every = max(0, int(sync_every))
+    except Exception:
+        sync_every = DEFAULT_SYNC_EVERY
+    try:
+        max_checks = max(0, int(max_checks)) if max_checks else 0
+    except Exception:
+        max_checks = 0
+    stop_event = stop_event or threading.Event()
+    if not scanner.get_all_mc_accounts():
+        log("error: --whitelist-loop needs at least one usable Minecraft "
+            "account in mc_accounts.json")
+        return 2
+    url, token = "", ""
+    try:
+        cfg = scanner.netdb_load_config()
+        url = (cfg.get("url", "") or "").strip()
+        token = (cfg.get("token", "") or "").strip()
+    except Exception:
+        pass
+    log(f"whitelist loop: 1 online server every {interval:g}s; "
+        f"shared-DB sync every {sync_every}s "
+        f"({'enabled' if url and token else 'skipped: no netdb.json'})")
+    cursor = 0
+    checked = 0
+    verdicts = 0
+    inconclusive = 0
+    last_sync = 0.0
+
+    def _pause(empty=False):
+        delay = interval
+        if delay <= 0:
+            delay = 1.0 if empty else 0.05
+        if empty:
+            # Avoid a full-table scan every few seconds once the backlog is
+            # empty; new rows can wait a minute.
+            delay = max(delay, WHITELIST_IDLE_INTERVAL)
+        if sync_every:
+            # Wake up in time for the next sync even when probes are spaced
+            # further apart than the sync cadence.
+            delay = min(delay, max(1.0, float(sync_every)))
+        stop_event.wait(delay)
+
+    while not stop_event.is_set():
+        now = time.monotonic()
+        if (sync_every and (last_sync == 0.0
+                            or now - last_sync >= sync_every)):
+            _sync_now(url, token)
+            last_sync = time.monotonic()
+            if stop_event.is_set():
+                break
+        if not scanner.get_all_mc_accounts():
+            log("  whitelist loop: no usable accounts; waiting...")
+            _pause(empty=True)
+            continue
+        try:
+            rows = scanner.query_unknown_whitelist(1, after_rowid=cursor)
+        except Exception as exc:
+            log(f"  whitelist loop: query failed: {exc}")
+            rows = []
+        if not rows:
+            if cursor:
+                # End of this pass: wrap to the first row instead of sleeping
+                # twice. If there was nothing at all, wait for new rows.
+                cursor = 0
+                continue
+            _pause(empty=True)
+            continue
+        row = rows[0]
+        cursor = int(row.get("rowid") or 0)
+        ip = row.get("ip_port") or ""
+        if not ip:
+            continue
+        entry = {"ip": ip,
+                 "version": row.get("version") or "",
+                 "protocol": row.get("protocol")}
+        result, message, account = scanner.probe_whitelist_entry_with_accounts(
+            entry, stop_event=stop_event)
+        if stop_event.is_set():
+            break
+        scanner.log_whitelist_probe(entry, result, message, account=account)
+        checked += 1
+        if result is None:
+            inconclusive += 1
+        else:
+            verdicts += 1
+        log(f"  {ip}: {scanner.whitelist_result_label(result, message)}",
+            flush=True)
+        if max_checks and checked >= max_checks:
+            break
+        _pause()
+    log(f"whitelist loop stopped: {checked} checked, {verdicts} verdict(s), "
+        f"{inconclusive} inconclusive")
+    return 0
 
 
 def _valid_node_id(node):

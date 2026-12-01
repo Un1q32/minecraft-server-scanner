@@ -4301,13 +4301,14 @@ def clear_account_rate_limits():
         _ACCOUNT_COOLDOWN_UNTIL.clear()
 
 
-def wait_for_whitelist_account(accounts, skip_keys=None):
+def wait_for_whitelist_account(accounts, skip_keys=None, stop_event=None):
     """Return the accounts that are ready for a whitelist probe.
 
     Accounts in `skip_keys` (already tried for this server) are ignored.
     While every remaining candidate is in a rate-limit cooldown, this blocks
     and sleeps until at least one becomes available. Returns [] only when no
-    candidate accounts remain at all.
+    candidate accounts remain at all, or when `stop_event` is set while
+    waiting.
     """
     while True:
         candidates = []
@@ -4324,8 +4325,12 @@ def wait_for_whitelist_account(accounts, skip_keys=None):
         ready = [acc for acc, left in remaining if left <= 0]
         if ready:
             return ready
-        delay = min(left for _, left in remaining)
-        time.sleep(max(0.05, delay))
+        delay = max(0.05, min(left for _, left in remaining))
+        if stop_event is not None:
+            if stop_event.wait(delay):
+                return []
+        else:
+            time.sleep(delay)
 
 def read_mc_byte_array_from_bytes(buf, pos):
     length, pos = read_varint_from_bytes(buf, pos)
@@ -5453,6 +5458,40 @@ def query_unknown_cracked(limit=None, randomize=False):
             con.close()
 
 
+def query_unknown_whitelist(limit=1, after_rowid=0):
+    """Online servers with no whitelist verdict, in stable rowid order.
+
+    Only rows that have never received a whitelist label are selected; an
+    existing ``Unknown``/``Whitelisted``/... value counts as stored info.
+    ``after_rowid`` lets a long-running caller resume where it left off
+    instead of rescanning the front of the table on every probe.
+    """
+    _ensure_server_db()
+    import sqlite3
+    try:
+        limit = max(1, int(limit or 1))
+    except Exception:
+        limit = 1
+    try:
+        after_rowid = max(0, int(after_rowid or 0))
+    except Exception:
+        after_rowid = 0
+    with _SERVER_DB_LOCK:
+        con = _server_db_connect()
+        try:
+            con.row_factory = sqlite3.Row
+            sql = ("SELECT rowid AS rowid, ip_port, version, protocol"
+                   " FROM server_state"
+                   " WHERE online != 0"
+                   " AND (whitelist IS NULL OR TRIM(whitelist) = '')"
+                   " AND rowid > ?"
+                   " ORDER BY rowid LIMIT ?")
+            return [dict(row) for row in con.execute(
+                sql, (after_rowid, limit)).fetchall()]
+        finally:
+            con.close()
+
+
 def recheck_cracked_ips(entries, progress_cb=None, stop_event=None,
                         workers=None):
     """Probe entries with the minimal login handshake and persist verdicts.
@@ -6162,6 +6201,59 @@ def check_selected_cracked(parent, tree):
             pass
     run_cracked_verifier_async(entries, on_update, progress_cb=progress)
 
+def probe_whitelist_entry_with_accounts(entry, account=None, stop_event=None):
+    """Probe one server, rotating accounts and honoring cooldowns.
+
+    Returns ``(result, message, account_used)``. ``account`` is only a
+    fallback when no stored accounts are available. When every candidate
+    account is rate-limited, this waits for the cooldown to expire; if
+    ``stop_event`` is set during that wait it returns the last result.
+    """
+    pool = get_all_mc_accounts() or ([account] if account else [])
+    usable = [a for a in pool if a and a.get("access_token")]
+    tried = set()
+    rate_hits = 0
+    account_used = None
+    result, message = None, ""
+    if not usable:
+        try:
+            result, message = _probe_whitelist_entry(entry, None)
+        except Exception as exc:
+            result, message = None, str(exc)
+        return result, message, None
+    while stop_event is None or not stop_event.is_set():
+        # Blocks while every untried account is on its rate-limit cooldown,
+        # which is normal with a single stored account.
+        ready = wait_for_whitelist_account(
+            usable, tried, stop_event=stop_event)
+        if not ready:
+            break
+        acct = next_mc_account(ready)
+        if acct is None:
+            break
+        key = _account_key(acct)
+        if key in tried:
+            break
+        tried.add(key)
+        account_used = acct
+        try:
+            result, message = _probe_whitelist_entry(entry, acct)
+        except Exception as exc:
+            result, message = None, str(exc)
+        if whitelist_login_rate_limited(message):
+            rate_hits += 1
+            mark_account_rate_limited(acct)
+            # One account, or a second rate limit for this server: leave the
+            # stored verdict alone.
+            if rate_hits >= 2 or len(usable) <= 1:
+                break
+            continue
+        if _is_token_auth_failure(message) and len(tried) < len(usable):
+            continue
+        break
+    return result, message, account_used
+
+
 def run_whitelist_verifier_async(entries, account, callback, progress_cb=None, workers=None):
     """Whitelist probes: cracked answers fast, online-mode keeps its delay.
 
@@ -6195,49 +6287,10 @@ def run_whitelist_verifier_async(entries, account, callback, progress_cb=None, w
         max_workers = max(1, min(WHITELIST_VERIFY_WORKERS, total))
     lock = threading.Lock()
     counter = {"done": 0}
-    pool = get_all_mc_accounts() or ([account] if account else [])
 
     def _one(entry):
-        tried = set()
-        rate_hits = 0
-        account_used = None
-        result, message = None, ""
-        usable = [a for a in pool if a and a.get("access_token")]
-        if not usable:
-            try:
-                result, message = _probe_whitelist_entry(entry, None)
-            except Exception as exc:
-                result, message = None, str(exc)
-        else:
-            while True:
-                # Blocks while every untried account is on its rate-limit
-                # cooldown, which is normal with a single stored account.
-                ready = wait_for_whitelist_account(usable, tried)
-                if not ready:
-                    break
-                account = next_mc_account(ready)
-                if account is None:
-                    break
-                key = _account_key(account)
-                if key in tried:
-                    break
-                tried.add(key)
-                account_used = account
-                try:
-                    result, message = _probe_whitelist_entry(entry, account)
-                except Exception as exc:
-                    result, message = None, str(exc)
-                if whitelist_login_rate_limited(message):
-                    rate_hits += 1
-                    mark_account_rate_limited(account)
-                    # One account, or a second rate limit for this server:
-                    # leave the stored verdict alone.
-                    if rate_hits >= 2 or len(usable) <= 1:
-                        break
-                    continue
-                if _is_token_auth_failure(message) and len(tried) < len(usable):
-                    continue
-                break
+        result, message, account_used = probe_whitelist_entry_with_accounts(
+            entry, account)
         log_whitelist_probe(entry, result, message, account=account_used)
         try:
             callback(entry, result, message)

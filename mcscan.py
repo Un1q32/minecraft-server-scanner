@@ -27,6 +27,8 @@ separated -- e.g. "1.0.0.0/8, AS13335, mc.example.com".
                                     then VACUUM to reclaim space
   mcscan.py --continuous            self-tuning forever scan (matscan-style;
                                     auto-shards against the shared DB)
+  mcscan.py --whitelist-loop        slow forever whitelist filler for online
+                                    DB servers with no whitelist verdict
   mcscan.py --high-res              rescan-focused continuous mode: rescan
                                     every round with 5/30-minute due spacing
 
@@ -1042,6 +1044,20 @@ def cmd_continuous(args):
     )
 
 
+def cmd_whitelist_loop(args):
+    """Run the slow whitelist filler loop. Returns exit code."""
+    try:
+        import continuous
+    except Exception as exc:
+        print(f"error: could not load whitelist loop: {exc}")
+        return 1
+    return continuous.run_whitelist_loop(
+        interval=getattr(args, "whitelist_interval", 5.0),
+        sync_every=getattr(args, "sync_every", 300),
+        stop_event=_CLI_STOP,
+        max_checks=getattr(args, "rounds", None))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="mcscan",
@@ -1116,6 +1132,17 @@ def main(argv=None):
         help="run forever, picking scan strategies by their yield history "
              "(matscan-style) and rescanning due servers")
     parser.add_argument(
+        "--whitelist-loop", "--whitelist-continuous", dest="whitelist_loop",
+        action="store_true",
+        help="run forever, checking online DB servers whose whitelist status "
+             "is still blank, one every --whitelist-interval seconds, and "
+             "syncing the shared DB periodically")
+    parser.add_argument(
+        "--whitelist-interval", type=float,
+        default=5.0, metavar="SECS",
+        help="seconds between whitelist probes in --whitelist-loop "
+             "(default: 5)")
+    parser.add_argument(
         "--high-res", "--hi-res", dest="high_res", action="store_true",
         help="run the continuous loop in rescan-focused high-resolution "
              "mode: rescan every round (like --rescan-every 1), revisit "
@@ -1126,7 +1153,8 @@ def main(argv=None):
         help="time box per scan round in --continuous (default: 300)")
     parser.add_argument(
         "--sync-every", type=int, default=300, metavar="SECS",
-        help="shared-DB sync cadence in --continuous (default: 300)")
+        help="shared-DB sync cadence in --continuous and --whitelist-loop "
+             "(default: 300)")
     parser.add_argument(
         "--state-file", default="strategies.json", metavar="FILE",
         help="strategy score file for --continuous "
@@ -1172,7 +1200,8 @@ def main(argv=None):
              "must use the same value (default: a fixed constant)")
     parser.add_argument(
         "--rounds", type=int, default=None, metavar="N",
-        help="--continuous: stop after N rounds (testing)")
+        help="--continuous: stop after N rounds; --whitelist-loop: stop "
+             "after N probes (testing)")
     parser.add_argument(
         "--backend", default="auto",
         choices=("auto", "masscan", "minescan", "python"),
@@ -1195,6 +1224,7 @@ def main(argv=None):
 
     if not args.sync and args.targets is None and not args.export \
             and args.init_db is None and not args.continuous \
+            and not args.whitelist_loop \
             and not args.high_res \
             and args.import_prism is None \
             and args.recheck_whitelist is None and args.set_whitelist is None \
@@ -1203,6 +1233,10 @@ def main(argv=None):
             and not args.download_db and not args.vacuum_db \
             and not args.dedupe and not args.prune_activity:
         parser.print_help()
+        return 2
+    if args.whitelist_loop and (args.continuous or args.high_res):
+        print("error: --whitelist-loop cannot be combined with "
+              "--continuous/--high-res", flush=True)
         return 2
     install_signal_handlers()
     try:
@@ -1241,6 +1275,8 @@ def main(argv=None):
             rc = cmd_rescan(args.rescan) or rc
         if args.continuous or args.high_res:
             rc = cmd_continuous(args) or rc
+        if args.whitelist_loop:
+            rc = cmd_whitelist_loop(args) or rc
         if args.targets is not None:
             rc = cmd_scan(args) or rc
         if args.export:
