@@ -8517,7 +8517,7 @@ def fetch_server_favicon_bytes(entry):  # returns raw PNG bytes or None
 # GUI-friendly scan with streaming callbacks
 def scan_servers_gui(servers, on_start=None, on_result=None, on_progress=None, login_probe=False,
                      stop_event=None, record_failures=False, confirm_failures=False,
-                     workers=None):
+                     workers=None, offline_counts=None):
     filtered = [s for s in servers if not is_ignored(s)]
     results, online_lines = [], []
     total, done = len(filtered), 0
@@ -8585,7 +8585,9 @@ def scan_servers_gui(servers, on_start=None, on_result=None, on_progress=None, l
                     pass
             if failed:
                 try:
-                    record_server_failures(failed)
+                    marked = record_server_failures(failed)
+                    if marked and offline_counts is not None:
+                        offline_counts.append(marked)
                 except Exception:
                     pass
 

@@ -405,9 +405,11 @@ always use each server's stored port. While a round runs, a status line at the b
 counts servers found so far in that round — `new`, `updated` and total
 hits — and is rewritten in place as results arrive, with the elapsed clock
 refreshed at least once a second even between hits (when output is piped it
-prints a plain summary line every 15 seconds instead). The shared DB is
-synced every `--sync-every` seconds (default 300) and once more on exit, so
-peers see new finds promptly. Continuous nodes both publish and download
+prints a plain summary line every 15 seconds instead). The final per-round
+line also reports `revived` and `marked offline`; a server that was offline
+at the start of the round and answers again counts as revived. The shared
+DB is synced every `--sync-every` seconds (default 300) and once more on
+exit, so peers see new finds promptly. Continuous nodes both publish and download
 sighting/player history and notes, so last-seen dates and rescan tiers stay
 current across all nodes.
 Each rescan round has one shared `--scan-duration` budget even when the due

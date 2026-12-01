@@ -660,7 +660,7 @@ def _sudo_retryable():
 
 def run_round(ranges, ports, *, rate, wait, scan_duration, stop_event,
               backend="auto", on_hit=None, allow_sudo=True, log=None,
-              shard=None, seed=None):
+              shard=None, seed=None, offline_counts=None):
     """Run one time-boxed sweep. Returns result dicts.
 
     Uses masscan when available (explicit ranges/ports), else the Python
@@ -798,7 +798,9 @@ def run_round(ranges, ports, *, rate, wait, scan_duration, stop_event,
             # batched write instead of one statement per failure.
             if failures:
                 try:
-                    scanner.record_server_failures(failures)
+                    marked = scanner.record_server_failures(failures)
+                    if marked and offline_counts is not None:
+                        offline_counts.append(marked)
                 except Exception:
                     pass
         return results
@@ -845,7 +847,8 @@ def run_round(ranges, ports, *, rate, wait, scan_duration, stop_event,
     try:
         scanner.scan_servers_gui(targets, on_result=on_result,
                                  stop_event=_RoundDeadline(),
-                                 record_failures=True)
+                                 record_failures=True,
+                                 offline_counts=offline_counts)
     except scanner.ScanStopped:
         pass
     return results
@@ -890,7 +893,8 @@ def _signature_index(rows):
 
 
 def _classify_one(before, result, now=None, known_signatures=None,
-                  seen_signatures=None, signature_last_seen=None):
+                  seen_signatures=None, signature_last_seen=None,
+                  offline_before=None):
     """Classify one result: 'new' | 'updated' | 'revived' | None.
 
     'revived' is an updated server that had been unseen for a week.  A new
@@ -909,6 +913,8 @@ def _classify_one(before, result, now=None, known_signatures=None,
     now = now or _now()
     seen = before.get(ip_port)
     if seen is not None:
+        if offline_before and ip_port in offline_before:
+            return "revived"
         if seen > 0 and now - seen > REVIVED_AFTER:
             if signature_last_seen is not None:
                 sig = _result_signature(result)
@@ -928,7 +934,8 @@ def _classify_one(before, result, now=None, known_signatures=None,
     return "new"
 
 
-def _classify(before, results, known_signatures=None, signature_last_seen=None):
+def _classify(before, results, known_signatures=None, signature_last_seen=None,
+              offline_before=None):
     """(new, new_on_25565, revived) versus the pre-round snapshot.
 
     New counts unique host/signature pairs, so many ports of one server are
@@ -950,7 +957,9 @@ def _classify(before, results, known_signatures=None, signature_last_seen=None):
             continue
         seen = before.get(ip_port)
         if seen is not None:
-            if seen > 0 and now - seen > REVIVED_AFTER:
+            if offline_before and ip_port in offline_before:
+                revived += 1
+            elif seen > 0 and now - seen > REVIVED_AFTER:
                 sig = _result_signature(result)
                 if latest.get(sig, 0) <= now - REVIVED_AFTER:
                     revived += 1
@@ -1408,7 +1417,7 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
     cracked_attempted = {}
 
     def do_round(ranges, ports, duration=None, on_hit=None, log=None,
-                 backend=None):
+                 backend=None, offline_counts=None):
         """run_round with daemon-grade error handling.
 
         Returns (results, fatal). A fatal error (masscan explicitly
@@ -1429,7 +1438,7 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     scan_duration=duration or scan_duration,
                     stop_event=stop_event, backend=current,
                     on_hit=on_hit, log=_log, shard=shard_state["value"],
-                    seed=seed), False)
+                    seed=seed, offline_counts=offline_counts), False)
             except (PermissionError, FileNotFoundError) as exc:
                 if current == "masscan":
                     _log(f"  error: masscan unavailable: {exc}")
@@ -1484,12 +1493,18 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                 print(f"  loaded {len(before_rows)} server(s) in "
                       f"{time.time() - prep_started:.1f}s", flush=True)
             before = {}
+            offline_before = set()
             for row in before_rows:
+                ip_port = row.get("ip_port", "")
                 try:
-                    before[row.get("ip_port", "")] = float(
-                        row.get("last_seen") or 0)
+                    before[ip_port] = float(row.get("last_seen") or 0)
                 except Exception:
                     continue
+                try:
+                    if int(row.get("online", 1)) == 0:
+                        offline_before.add(ip_port)
+                except Exception:
+                    pass
             before_signatures, signature_last_seen = _signature_index(before_rows)
             seen_signatures = set(before_signatures)
             started = time.time()
@@ -1498,6 +1513,7 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
             status = LiveStatus()
             counts = {"new": 0, "updated": 0, "revived": 0, "total": 0}
             count_lock = threading.Lock()
+            offline_counts = []
 
             def on_hit(result, _before=before, _seen=seen_signatures):
                 with count_lock:
@@ -1505,7 +1521,8 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                         _before, result,
                         known_signatures=before_signatures,
                         seen_signatures=_seen,
-                        signature_last_seen=signature_last_seen)
+                        signature_last_seen=signature_last_seen,
+                        offline_before=offline_before)
                     if kind is None:
                         return
                     counts[kind] += 1
@@ -1531,7 +1548,8 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                 status.start(label)
                 try:
                     results, fatal = do_round(ranges, ports, on_hit=on_hit,
-                                              log=status.note)
+                                              log=status.note,
+                                              offline_counts=offline_counts)
                 finally:
                     status.stop()
                 if fatal:
@@ -1656,7 +1674,8 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                                 stop_event=_DirectDeadline(),
                                 record_failures=True,
                                 confirm_failures=True,
-                                workers=direct_workers)
+                                workers=direct_workers,
+                                offline_counts=offline_counts)
                             direct_results.extend(batch)
                         except Exception as exc:
                             direct_error.append(str(exc))
@@ -1691,7 +1710,8 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                             batch, fatal = do_round(
                                 specs, [port], duration=duration,
                                 on_hit=on_hit, log=status.note,
-                                backend=None)
+                                backend=None,
+                                offline_counts=offline_counts)
                             results.extend(batch)
                             processed_ports += 1
                             if fatal:
@@ -1723,13 +1743,16 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
             new, new_def, revived = _classify(
                 before, results,
                 known_signatures=before_signatures,
-                signature_last_seen=signature_last_seen)
+                signature_last_seen=signature_last_seen,
+                offline_before=offline_before)
             with count_lock:
                 live_total = counts["total"]
                 live_updated = counts["updated"]
+            offline_marked = sum(offline_counts)
             print(f"  {live_total} responded, {new} new "
                   f"({new_def} on 25565), {live_updated} updated, "
-                  f"{revived} revived, {elapsed:.0f}s")
+                  f"{revived} revived, {offline_marked} marked offline, "
+                  f"{elapsed:.0f}s")
             if name:
                 score = round((new + 5 * new_def + 0.1 * revived)
                               * 3600.0 / (elapsed + 30.0))
