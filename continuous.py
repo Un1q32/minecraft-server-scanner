@@ -1516,7 +1516,7 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                 except Exception:
                     continue
                 try:
-                    if int(row.get("online", 1)) == 0:
+                    if int(row.get("online", 1) or 0) == 0:
                         offline_before.add(ip_port)
                 except Exception:
                     pass
@@ -1532,12 +1532,13 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
             failed_targets = []
             expected_online = set()
             direct_targets = []
+            offline_sample_ips = set()
             stale_cutoff = _now() - STALE_VERIFY_AFTER
             for row in before_rows:
                 try:
                     ip = str(row.get("ip_port") or "")
                     if (not ip or ip in expected_online
-                            or int(row.get("online", 1)) == 0):
+                            or int(row.get("online", 1) or 0) == 0):
                         continue
                     last = float(row.get("last_seen") or 0)
                     if last and last < stale_cutoff:
@@ -1641,6 +1642,8 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                            else OFFLINE_RESCAN_MAX_IDLE)
                     (offline_sample, fresh_quota, recent_quota,
                      older_quota) = _sample_offline(offline_targets, cap)
+                    offline_sample_ips = {f"{spec}:{port}"
+                                          for spec, port in offline_sample}
                     if offline_sample:
                         print(f"  offline recovery: merged "
                               f"{len(offline_sample)} of "
@@ -1778,11 +1781,13 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
             seen_ips = {r.get("ip") for r in results if r}
             for ip in failed_targets:
                 if (ip in before and ip not in offline_before
+                        and ip not in offline_sample_ips
                         and ip not in seen_ips and ip not in seen_verify):
                     seen_verify.add(ip)
                     verify_targets.append(ip)
             for ip in expected_online:
-                if ip not in seen_ips and ip not in seen_verify:
+                if (ip not in offline_sample_ips
+                        and ip not in seen_ips and ip not in seen_verify):
                     seen_verify.add(ip)
                     verify_targets.append(ip)
             verify_targets = sorted(

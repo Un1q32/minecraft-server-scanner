@@ -403,8 +403,9 @@ failed is queued for verification, and known online rows older than an hour
 that the round did not see are queued too. Verification retries up to 1000
 of the oldest candidates using one quarter of `MC_STATUS_WORKERS` and
 twice `MC_STATUS_TIMEOUT`, which is slower but much less likely to produce
-false offline rows. A server that
-still fails there is marked offline; one that answers is refreshed normally.
+false offline rows. Offline-recovery candidates that fail are not queued
+again; they are already offline. A server that still fails verification is
+marked offline; one that answers is refreshed normally.
 
 Every scan is time-boxed by `--scan-duration` (default 300s), so `slash0`
 sweeps a random slice of the internet rather than all four billion
