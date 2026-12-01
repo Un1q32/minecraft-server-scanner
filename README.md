@@ -208,8 +208,9 @@ automatically use much smaller sync pages/batches so a Raspberry Pi 3/Zero
 is not OOM-killed; set `MC_SYNC_LOW_MEMORY=1` to force that mode or
 `MC_SYNC_LOW_MEMORY=0` to force the large pages on a Pi 4/5. For a
 publish-only scanner node, `mcscan.py --sync-upload-only` skips downloading
-the shared sighting history and notes, which is usually most of the sync
-time. A cracked verdict
+the shared sighting history, notes, and seen-name lists, which is usually
+most of the sync time. Local seen names are still uploaded so the server
+learns every name the node observed. A cracked verdict
 only changes when a client runs an explicit cracked or whitelist login
 probe; ordinary re-sights never overwrite it.
 
@@ -284,7 +285,7 @@ migration, create or migrate that database with CPython first.
 
     python mcscan.py --init-db URL TOKEN    # save shared-DB creds to netdb.json
     python mcscan.py --sync                  # sync shared DB (auto-full-download if local DB is missing)
-    python mcscan.py --sync --sync-upload-only  # publish only; skip shared history/notes download
+    python mcscan.py --sync --sync-upload-only  # publish only; skip history/notes/seen names download
     python mcscan.py --download-db           # replace local servers + notes DBs from the shared DB
     python mcscan.py --vacuum-db             # compact the local servers.db after index migrations
     python mcscan.py --dedupe                # merge same-host duplicate ports, then compact
@@ -428,8 +429,9 @@ at the start of the round and answers again counts as revived. The shared
 DB is synced every `--sync-every` seconds (default 300) and once more on
 exit, so peers see new finds promptly. Continuous syncs publish local
 findings and pull the server rows needed for last-seen/rescan tiers, but
-skip downloading the shared per-sighting history and notes; those are the
-slow bulk data and are available with a manual `--sync`.
+skip downloading the shared per-sighting history, notes, and seen-name
+lists; those are the slow bulk data and are available with a manual
+`--sync`. Local seen names are still uploaded.
 Each rescan round has one shared `--scan-duration` budget even when the due
 servers use many different ports, so a 40-port rescan cannot turn into
 40 separate full-length sweeps. Normal rounds obey the same deadline:

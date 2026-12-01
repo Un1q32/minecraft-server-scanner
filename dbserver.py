@@ -73,7 +73,9 @@ gzip is the fallback).
   Clients that know the seq protocol pass ``since_seq`` instead (and for
   ``GET``, ``?since_seq=N``): every insert/change bumps the row's ``seq``,
   so paging ``seq > since_seq`` can never miss rows that arrived with old
-  ``last_seen`` timestamps. Replies carry ``"has_seq": true``.
+  ``last_seen`` timestamps. Replies carry ``"has_seq": true``. Send
+  ``"seen_names": false`` to omit ``players_ever`` from the reply; uploaded
+  rows still merge their seen names.
 
 * ``POST /api/history/sync``
   ``{"history": [...], "players": [...], "history_since": N, "player_since": N}``
@@ -1930,6 +1932,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             page_limit = MAX_SERVERS_PER_RESPONSE
         page_limit = max(1, min(page_limit, MAX_SERVERS_PER_RESPONSE))
+        seen_names = bool(payload.get("seen_names", True))
         merged = 0
         with self._db_guard() as locked:
             if not locked:
@@ -1963,6 +1966,9 @@ class Handler(BaseHTTPRequestHandler):
                         (since, page_limit))
                 deltas = [db_format.row_for_format(dict(r), client_format)
                           for r in cur.fetchall()]
+                if not seen_names:
+                    for row in deltas:
+                        row.pop("players_ever", None)
                 total = con.execute("SELECT COUNT(*) FROM servers").fetchone()[0]
             finally:
                 con.close()

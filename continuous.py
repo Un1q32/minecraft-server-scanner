@@ -1002,7 +1002,8 @@ def _sync_now(url, token):
         # per-sighting history or every note every few minutes.  The server
         # row payload already carries the first/last endpoints for rescan.
         summary = scanner.netdb_sync_once(
-            url, token, history_download=False, notes_download=False)
+            url, token, history_download=False, notes_download=False,
+            seen_names_download=False)
     except Exception as exc:
         print(f"  sync failed: {exc}")
         return False

@@ -242,7 +242,8 @@ def cmd_sync(upload_only=False):
         summary = scanner.netdb_sync_once(
             url, token, verbose=True,
             history_download=not upload_only,
-            notes_download=not upload_only)
+            notes_download=not upload_only,
+            seen_names_download=not upload_only)
     except Exception as exc:
         print(f"sync failed: {exc}")
         return 1
@@ -995,7 +996,8 @@ def main(argv=None):
     parser.add_argument(
         "--sync-upload-only", action="store_true",
         help="with --sync: publish local changes but do not download shared "
-             "sighting history or notes (much faster; server rows still sync)")
+             "sighting history, notes, or seen player names (much faster; "
+             "server rows still sync)")
     parser.add_argument(
         "--download-db", action="store_true",
         help="replace the local servers.db and notes.db with the full latest "

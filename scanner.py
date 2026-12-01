@@ -2846,7 +2846,8 @@ def dedupe_and_compact(force=False, verbose=False):
 
 
 def netdb_sync_once(url, token, timeout=None, history_download=True,
-                    notes_download=True, verbose=False):
+                    notes_download=True, seen_names_download=True,
+                    verbose=False):
     """Bidirectional sync, no row caps. Returns summary dict. Raises ConnectionError.
 
     Uploads loop in NETDB_MAX_UPLOAD batches until no dirty rows remain;
@@ -2855,6 +2856,8 @@ def netdb_sync_once(url, token, timeout=None, history_download=True,
     ``history_download``/``notes_download`` can be turned off for upload-only
     nodes such as continuous scanners, which should publish findings without
     pulling the shared activity history or other people's notes.
+    ``seen_names_download=False`` leaves ``players_ever`` out of downloaded
+    rows; uploads still carry local seen names so the server learns them.
     """
     url = (url or "").strip().rstrip("/")
     token = (token or "").strip()
@@ -2886,7 +2889,8 @@ def netdb_sync_once(url, token, timeout=None, history_download=True,
                          for r in servers]
         payload = {"servers": wire_rows, "since": cursor,
                    "limit": NETDB_SERVER_PAGE,
-                   "format": db_format.CURRENT_FORMAT}
+                   "format": db_format.CURRENT_FORMAT,
+                   "seen_names": bool(seen_names_download)}
         if cursor_seq is not None:
             payload["since_seq"] = cursor_seq
         return _netdb_request(url + "/api/sync", token, method="POST",
@@ -2948,6 +2952,9 @@ def netdb_sync_once(url, token, timeout=None, history_download=True,
             break
         batch = [db_format.row_for_format(r, db_format.CURRENT_FORMAT)
                  for r in batch if isinstance(r, dict)]
+        if not seen_names_download:
+            for r in batch:
+                r.pop("players_ever", None)
         fresh = 0
         top_ts = cursor
         top_seq = cursor_seq
