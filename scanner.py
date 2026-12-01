@@ -4292,12 +4292,16 @@ def mark_account_rate_limited(account, cooldown=None):
     Called when Mojang returns a rate-limit response (403/429). The first
     hit cools the account for 60 seconds. If the next login after that
     cooldown is rate-limited again, the account is parked for 5 minutes
-    instead. A non-rate-limited probe resets the streak.
+    instead. If the 5-minute state is reached a second time (the third
+    consecutive rate limit), this returns ``"refresh"`` so the caller can
+    refresh the token and retry the login once immediately. A non-rate-limited
+    probe resets the streak.
     """
     key = _account_key(account)
     if not key:
-        return
+        return None
     now = time.monotonic()
+    needs_refresh = False
     with _ACCOUNT_COOLDOWN_LOCK:
         prev_until = _ACCOUNT_COOLDOWN_UNTIL.get(key, 0.0)
         streak = _ACCOUNT_RATE_STREAK.get(key, 0)
@@ -4308,6 +4312,9 @@ def mark_account_rate_limited(account, cooldown=None):
                 # escalate.
                 delay = max(float(WHITELIST_ACCOUNT_COOLDOWN),
                             prev_until - now)
+            elif streak >= 2:
+                delay = float(WHITELIST_ACCOUNT_COOLDOWN_ESCALATED)
+                needs_refresh = streak == 2
             elif streak:
                 delay = float(WHITELIST_ACCOUNT_COOLDOWN_ESCALATED)
             else:
@@ -4316,12 +4323,34 @@ def mark_account_rate_limited(account, cooldown=None):
             try:
                 delay = max(0.0, float(cooldown))
             except Exception:
-                return
+                return None
         until = now + delay
         if until > prev_until:
             _ACCOUNT_COOLDOWN_UNTIL[key] = until
         if cooldown is None and prev_until <= now:
-            _ACCOUNT_RATE_STREAK[key] = min(2, streak + 1)
+            _ACCOUNT_RATE_STREAK[key] = streak + 1
+    return "refresh" if needs_refresh else None
+
+
+def refresh_account_for_immediate_retry(account):
+    """Refresh a token and clear its rate-limit cooldown for one retry.
+
+    The consecutive-rate-limit streak is kept, so a failed immediate retry
+    stays on the 5-minute tier instead of falling back to 60 seconds.
+    """
+    try:
+        refreshed = refresh_minecraft_account(account)
+    except Exception:
+        refreshed = None
+    if not refreshed:
+        return None
+    key = _account_key(refreshed)
+    if key:
+        with _ACCOUNT_COOLDOWN_LOCK:
+            _ACCOUNT_COOLDOWN_UNTIL.pop(key, None)
+        with _WHITELIST_ONLINE_THROTTLE_LOCK:
+            _MOJANG_ACCOUNT_NEXT.pop(key, None)
+    return refreshed
 
 
 def reset_account_rate_limit_streak(account):
@@ -5707,7 +5736,7 @@ def _compute_mod_warning(status_data, version_hint):
     return ""
 
 
-def whitelist_login_probe(host, port=25565, account=None, protocol=None, proxy=None, version_hint="", details=None):
+def whitelist_login_probe(host, port=25565, account=None, protocol=None, proxy=None, version_hint="", details=None, skip_mojang_throttle=False):
     """Whitelist check using a single login connection when possible.
 
     Paper and similar servers kick rapid reconnects ("Connection throttled"),
@@ -5725,7 +5754,8 @@ def whitelist_login_probe(host, port=25565, account=None, protocol=None, proxy=N
     NeoForge/Forge warnings come from the version hint, login plugin channels
     and disconnect text (plus status data when a status ping was needed).
     ``details``, when given, receives ``online_mode=True`` as soon as an
-    Encryption Request proves the server requires auth.
+    Encryption Request proves the server requires auth. ``skip_mojang_throttle``
+    bypasses the per-account/global Mojang timers for one immediate retry.
     Returns (result, message) with result True/False/None.
     """
     ip_port = f"{host}:{port}"
@@ -5844,7 +5874,8 @@ def whitelist_login_probe(host, port=25565, account=None, protocol=None, proxy=N
                             return None, append_mod_warning(
                                 "cryptography or pycryptodome package is not available",
                                 mod_warning), "done"
-                        _throttle_online_whitelist_probe(account)
+                        if not skip_mojang_throttle:
+                            _throttle_online_whitelist_probe(account)
                         public_key = _load_rsa_public_key(public_key_bytes)
                         shared_secret = os.urandom(16)
                         server_hash = minecraft_sha1_hexdigest(
@@ -6020,7 +6051,8 @@ def whitelist_login_rate_limited(message):
     return bool(re.search(r"mojang join failed: http (403|429)", low))
 
 
-def _probe_whitelist_entry(entry, account, proxy=None):
+def _probe_whitelist_entry(entry, account, proxy=None,
+                           skip_mojang_throttle=False):
     ip = entry.get("ip")
     if not ip:
         return None, "Missing IP"
@@ -6038,7 +6070,8 @@ def _probe_whitelist_entry(entry, account, proxy=None):
     details = {}
     result, message = whitelist_login_probe(
         host, port, account=account, protocol=protocol, proxy=proxy,
-        version_hint=version_hint, details=details)
+        version_hint=version_hint, details=details,
+        skip_mojang_throttle=skip_mojang_throttle)
     # The login handshake is authoritative about the server's mode; stored
     # cracked state can be stale, so correct it in either direction.
     online_mode = bool(details.get("online_mode"))
@@ -6308,6 +6341,39 @@ def check_selected_cracked(parent, tree):
             pass
     run_cracked_verifier_async(entries, on_update, progress_cb=progress)
 
+def _probe_with_refresh_retry(entry, account, proxy=None):
+    """Probe once, plus a token refresh retry on the second 5-minute limit.
+
+    Returns ``(result, message, account_used, rate_limited, retried)``.
+    The refresh retry is attempted only when ``mark_account_rate_limited``
+    reports the second 5-minute escalation. A failed retry leaves the
+    account on its 5-minute cooldown.
+    """
+    try:
+        result, message = _probe_whitelist_entry(
+            entry, account, proxy=proxy)
+    except Exception as exc:
+        return None, str(exc), account, False, False
+    if not whitelist_login_rate_limited(message):
+        return result, message, account, False, False
+    action = mark_account_rate_limited(account)
+    if action != "refresh":
+        return result, message, account, True, False
+    refreshed = refresh_account_for_immediate_retry(account)
+    if not refreshed:
+        return result, message, account, True, False
+    try:
+        result, message = _probe_whitelist_entry(
+            entry, refreshed, proxy=proxy, skip_mojang_throttle=True)
+    except Exception as exc:
+        return None, str(exc), refreshed, False, True
+    if whitelist_login_rate_limited(message):
+        mark_account_rate_limited(refreshed)
+        return result, message, refreshed, True, True
+    reset_account_rate_limit_streak(refreshed)
+    return result, message, refreshed, False, True
+
+
 def probe_whitelist_entry_with_accounts(entry, account=None, stop_event=None):
     """Probe one server, rotating accounts and honoring cooldowns.
 
@@ -6323,10 +6389,8 @@ def probe_whitelist_entry_with_accounts(entry, account=None, stop_event=None):
     account_used = None
     result, message = None, ""
     if not usable:
-        try:
-            result, message = _probe_whitelist_entry(entry, None)
-        except Exception as exc:
-            result, message = None, str(exc)
+        result, message, _acct, _rate, _retried = _probe_with_refresh_retry(
+            entry, None)
         return result, message, None
     while stop_event is None or not stop_event.is_set():
         # Blocks while every untried account is on its rate-limit cooldown,
@@ -6342,20 +6406,23 @@ def probe_whitelist_entry_with_accounts(entry, account=None, stop_event=None):
         if key in tried:
             break
         tried.add(key)
-        account_used = acct
-        try:
-            result, message = _probe_whitelist_entry(entry, acct)
-        except Exception as exc:
-            result, message = None, str(exc)
-        if whitelist_login_rate_limited(message):
+        result, message, account_used, rate_limited, retried = (
+            _probe_with_refresh_retry(entry, acct))
+        used_key = _account_key(account_used) if account_used else key
+        if retried and account_used:
+            usable = [account_used if _account_key(a) == key else a
+                      for a in usable]
+        if used_key and used_key != key:
+            tried.discard(key)
+            tried.add(used_key)
+        if rate_limited:
             rate_hits += 1
-            mark_account_rate_limited(acct)
             # One account, or a second rate limit for this server: leave the
             # stored verdict alone.
             if rate_hits >= 2 or len(usable) <= 1:
                 break
             continue
-        reset_account_rate_limit_streak(acct)
+        reset_account_rate_limit_streak(account_used or acct)
         if _is_token_auth_failure(message) and len(tried) < len(usable):
             continue
         break
@@ -6525,27 +6592,36 @@ def run_bulk_whitelist_verifier_async(entries, accounts, proxies, callback, prog
                     key = _account_key(account)
                     local_tried.add(key)
                     account_used = account
-                    try:
-                        result, message = _probe_whitelist_entry(entry, account, proxy=proxy)
-                    except Exception as exc:
-                        result, message = None, str(exc)
-                    if whitelist_login_rate_limited(message):
+                    result, message, account_used, rate_limited, retried = (
+                        _probe_with_refresh_retry(
+                            entry, account, proxy=proxy))
+                    used_key = (_account_key(account_used)
+                                if account_used else key)
+                    if retried and account_used:
+                        with account_lock:
+                            for i, acc in enumerate(accounts):
+                                if _account_key(acc) == key:
+                                    accounts[i] = dict(account_used)
+                                    break
+                    if used_key and used_key != key:
+                        local_tried.discard(key)
+                        local_tried.add(used_key)
+                    if rate_limited:
                         # Mojang rate-limited this account. Put it on a
                         # cooldown so other servers use a different account;
                         # when every account is cooling the next selection
                         # sleeps until one is available again.
                         rate_hits += 1
                         rate_message = message
-                        mark_account_rate_limited(account)
                         if rate_hits >= 2 or len(accounts) <= 1:
                             break
                         continue
-                    reset_account_rate_limit_streak(account)
+                    reset_account_rate_limit_streak(account_used or account)
                     if _is_token_auth_failure(message):
                         # token is bad for Mojang auth -> exclude it and retry this
                         # same server with a different token.
                         with account_lock:
-                            excluded.add(key)
+                            excluded.add(used_key or key)
                         continue
                     break
             log_whitelist_probe(entry, result, message, account=account_used,

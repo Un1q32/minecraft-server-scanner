@@ -740,11 +740,15 @@ automatically: every 403 is treated as throttling, since Mojang does not
 send a distinguishing message. The probe retries the same server with
 another stored account, and the rate-limited account is not used again for
 60 seconds. If the next login after that wait is rate-limited again, the
-account is parked for 5 minutes. If every stored account is cooling down,
-the recheck sleeps until one is available again instead of skipping or
-failing the remaining servers. A 401 is still treated as a token problem.
-If only one account exists, or a second account is also rate-limited, that
-server keeps its previous whitelist verdict instead of being marked unknown.
+account is parked for 5 minutes. If an account is rate-limited again after
+a 5-minute cooldown, the probe refreshes its token and immediately retries
+the login once, bypassing the normal Mojang contact timers for that retry.
+If the retry is also rate-limited, the account stays on the 5-minute timer.
+If every stored account is cooling down, the recheck sleeps until one is
+available again instead of skipping or failing the remaining servers. A 401
+is still treated as a token problem. If only one account exists, or a second
+account is also rate-limited, that server keeps its previous whitelist
+verdict instead of being marked unknown.
 
 ## Web DB viewer (`webui`)
 
