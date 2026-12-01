@@ -125,15 +125,17 @@ function formatBytes(bytes) {
 
 function showDownloadProgress(label, loaded, total) {
   dbProgress.hidden = false;
+  let text;
   if (total > 0) {
     dbProgress.max = total;
     dbProgress.value = Math.min(loaded, total);
     const percent = Math.min(100, Math.floor((loaded / total) * 100));
-    setStatus(`${label} ${formatBytes(loaded)} / ${formatBytes(total)} (${percent}%)`);
+    text = `${formatBytes(loaded)} / ${formatBytes(total)} (${percent}%)`;
   } else {
     dbProgress.removeAttribute("value");
-    setStatus(`${label} ${formatBytes(loaded)}`);
+    text = formatBytes(loaded);
   }
+  setStatus(label ? `${label} ${text}` : text);
 }
 
 function showIndeterminateProgress(label) {
@@ -1388,15 +1390,12 @@ copyBtn.addEventListener("click", copyIps);
 async function loadDatabase() {
   hideProgress();
   let compressed = false;
-  let compressedError = null;
   try {
-    setStatus("Loading compressed database…");
     const zst = await fetch(assetUrl(`servers.db.zst?ts=${Date.now()}`),
                             { cache: "no-store" });
     if (zst.ok) {
       await streamResponseToFile(
-        zst, "/servers.db", "Downloading compressed database",
-        { decompress: true, sniff: true });
+        zst, "/servers.db", "", { decompress: true, sniff: true });
       try {
         core.FS.unlink("/servers.db-wal");
       } catch (error) {
@@ -1405,23 +1404,19 @@ async function loadDatabase() {
       compressed = true;
     }
   } catch (error) {
-    compressedError = error;
     // A corrupt/undecodable .zst must not break the viewer; use raw files.
     if (typeof console !== "undefined") {
       console.warn("compressed database unavailable; using raw DB:", error);
     }
   }
   if (!compressed) {
-    setStatus(compressedError
-      ? "Compressed database failed; loading full database…"
-      : "Loading database…");
     const response = await fetch(assetUrl(`servers.db?ts=${Date.now()}`),
                                  { cache: "no-store" });
     if (!response.ok) {
       const detail = (await response.text().catch(() => "")).trim();
       throw new Error(`HTTP ${response.status} loading servers.db${detail ? `: ${detail}` : ""}`);
     }
-    await streamResponseToFile(response, "/servers.db", "Downloading database");
+    await streamResponseToFile(response, "/servers.db", "");
 
     // WAL mode keeps recent commits in servers.db-wal until a checkpoint.
     // Serve that existing file too; it is not a snapshot, just the live sidecar.
@@ -1429,8 +1424,7 @@ async function loadDatabase() {
                             { cache: "no-store" });
     if (wal.ok) {
       try {
-        await streamResponseToFile(
-          wal, "/servers.db-wal", "Downloading database WAL");
+        await streamResponseToFile(wal, "/servers.db-wal", "WAL");
       } catch (error) {
         if (typeof console !== "undefined") {
           console.warn("database WAL unavailable:", error);
