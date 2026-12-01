@@ -376,10 +376,7 @@ extra hosts are nearly free. Ports with only a handful of servers are
 collected into one Python handshake batch instead of starting a pool per
 port, and that exact-target batch runs alongside the masscan port sweeps
 so its timeouts overlap with the sweep waits. It uses a smaller worker
-pool so a Pi is not running two full handshake batches at once. After the
-sweeps, known online hosts that the sweep did not see are confirmed
-directly (up to 1000 per rescan round) so a server with a closed port can
-be marked offline instead of occupying the online rescan budget forever.
+pool so a Pi is not running two full handshake batches at once.
 masscan's port list is global, so per-IP ports cannot be combined
 into one masscan run without scanning a cartesian product of extra ports.
 The largest port group runs first.
@@ -399,6 +396,14 @@ online work. Rescan rounds load only the columns they need (skipping player
 roster blobs) and leave exclude carving to masscan, so target preparation
 stays short on Pi-class nodes. The round prints row load, target selection,
 offline sample counts, and per-port sweep timings.
+
+After every round, continuous mode runs a verification phase. The normal
+scan no longer re-pings a failure inline: a host whose first status ping
+failed is queued for verification, and known online rows older than an hour
+that the round did not see are queued too. Verification retries up to 1000
+of the oldest candidates using one quarter of `MC_STATUS_WORKERS`, which is
+slower but much less likely to produce false offline rows. A server that
+still fails there is marked offline; one that answers is refreshed normally.
 
 Every scan is time-boxed by `--scan-duration` (default 300s), so `slash0`
 sweeps a random slice of the internet rather than all four billion
@@ -623,7 +628,9 @@ and no shared-DB sync. It refreshes MOTD, version, player counts/samples and
 finishes. The job log follows the same 10-second / non-zero-exit rule as
 **Sync DB**. Status pings run with 256 workers by default; set
 `MC_STATUS_WORKERS` to tune that; `MC_STATUS_TIMEOUT` sets the per-connection
-timeout (default 3 seconds). Status pings connect to IPv4 literals without
+timeout (default 3 seconds). Targets whose first ping fails are retried once
+in a verification pass at one quarter of that worker count before they are
+marked offline. Status pings connect to IPv4 literals without
 DNS, enable `TCP_NODELAY`, send the handshake in one write, and parse the
 response from one buffered read. Results are written to SQLite in
 batches and the User Log tab refresh is coalesced to at most every two
@@ -793,9 +800,10 @@ the most recent scan attempt reached the server, `0` when that attempt timed
 out, was refused, or otherwise failed. A row is only marked offline after a
 real attempt against that exact IP and port, so walking past a server in a
 masscan sweep does not turn it off; an explicit rescan, monitor cycle, or
-other handshake that fails does. A failed status handshake is retried once
-with a longer timeout before the row is marked offline, so transient load
-does not produce false offline rows. Failed attempts also zero
+other handshake that fails does. A failed status handshake is not retried
+inline: continuous mode queues it for the slower verification phase, and
+`mcscan.py --rescan` makes one verification pass at one quarter of the
+normal worker count before marking it offline. Failed attempts also zero
 `players_online` and clear `players_now`, so an offline row does not keep
 advertising players; `players_ever` is kept. They still do not add history
 points or move `last_seen` (which remains the last successful sighting).

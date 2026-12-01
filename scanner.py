@@ -8525,13 +8525,11 @@ def fetch_server_favicon_bytes(entry):  # returns raw PNG bytes or None
 
 # GUI-friendly scan with streaming callbacks
 def scan_servers_gui(servers, on_start=None, on_result=None, on_progress=None, login_probe=False,
-                     stop_event=None, record_failures=False, confirm_failures=False,
-                     workers=None, offline_counts=None):
+                     stop_event=None, record_failures=False,
+                     workers=None, offline_counts=None, failed_targets=None):
     filtered = [s for s in servers if not is_ignored(s)]
     results, online_lines = [], []
     total, done = len(filtered), 0
-
-    confirm = bool(confirm_failures and total <= 2000)
 
     def task(ip):
         if _SHUTDOWN.is_set():
@@ -8540,18 +8538,7 @@ def scan_servers_gui(servers, on_start=None, on_result=None, on_progress=None, l
             try: on_start(ip)
             except Exception: pass
         # The batch loop below persists results with one transaction.
-        result = ping_server(ip, persist=False)
-        if (result is None and record_failures and confirm
-                and not _SHUTDOWN.is_set()):
-            # A single timeout under load is not proof that a known server is
-            # offline.  Retry once with a longer socket timeout before the
-            # caller records a failure.
-            time.sleep(0.5)
-            if _SHUTDOWN.is_set():
-                return None
-            result = ping_server(ip, persist=False,
-                                 timeout=STATUS_TIMEOUT * 2)
-        return result
+        return ping_server(ip, persist=False)
 
     # More in-flight handshakes, but DB/user-log writes are batched so the
     # workers spend their time on the network instead of fsync per server.
@@ -8593,12 +8580,15 @@ def scan_servers_gui(servers, on_start=None, on_result=None, on_progress=None, l
                 except Exception:
                     pass
             if failed:
-                try:
-                    marked = record_server_failures(failed)
-                    if marked and offline_counts is not None:
-                        offline_counts.append(marked)
-                except Exception:
-                    pass
+                if failed_targets is not None:
+                    failed_targets.extend(failed)
+                else:
+                    try:
+                        marked = record_server_failures(failed)
+                        if marked and offline_counts is not None:
+                            offline_counts.append(marked)
+                    except Exception:
+                        pass
 
             progress_done = done - len(fetched)
             for r in fetched:
@@ -11935,8 +11925,7 @@ class ServersTab(QWidget, QtBaseMixin):
         def work():
             try:
                 results, _ = scan_servers_gui(
-                    sel, on_progress=on_progress, record_failures=True,
-                    confirm_failures=True)
+                    sel, on_progress=on_progress, record_failures=True)
                 msg = f"Rescan complete. Responded: {len(results)}."
                 self.after(0, lambda msg=msg: self._op_done(msg))
             except Exception as exc:
@@ -12376,7 +12365,7 @@ class ServerMonitorTab(QtBaseMixin, QWidget):
         self.after(0, lambda: self._set_status(f"Pinging {len(ips)} server(s)..."))
         cycle_ts = time.time()
         results, _ = scan_servers_gui(
-            ips, record_failures=True, confirm_failures=True)
+            ips, record_failures=True)
         processed = set()
 
         if results:
@@ -13224,7 +13213,6 @@ class ShodanTab(QWidget, QtBaseMixin):
                     on_result=on_result,
                     on_progress=on_progress,
                     record_failures=True,
-                    confirm_failures=True,
                 )
                 self.after(
                     0,
@@ -13900,7 +13888,6 @@ class JSONTab(QWidget, QtBaseMixin):
                     on_result=on_result,
                     on_progress=on_progress,
                     record_failures=True,
-                    confirm_failures=True,
                 )
                 self.after(0, lambda: self.set_status(f"Scan complete. Responded: {len(results)}; With 1+: {len(online_lines)}"))
                 if only_cracked:

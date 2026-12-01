@@ -487,10 +487,21 @@ def cmd_rescan(ips):
         if done >= total:
             print(f"  progress: {done}/{total}", flush=True)
 
+    first_failures = []
+    offline_counts = []
     try:
         results, _ = scanner.scan_servers_gui(
             targets, on_result=on_result, on_progress=on_progress,
-            record_failures=True, confirm_failures=True)
+            record_failures=True, failed_targets=first_failures)
+        if first_failures:
+            print(f"  verifying {len(first_failures)} failed target(s) at "
+                  f"1/4 rate...", flush=True)
+            verified, _ = scanner.scan_servers_gui(
+                first_failures, on_result=on_result,
+                record_failures=True,
+                workers=max(1, scanner.STATUS_WORKERS // 4),
+                offline_counts=offline_counts)
+            results.extend(verified)
     except scanner.ScanStopped:
         print("rescan stopped.", flush=True)
         return 130
@@ -498,8 +509,8 @@ def cmd_rescan(ips):
         print(f"error: rescan failed: {exc}", flush=True)
         return 1
 
-    print(f"rescan complete. Responded: {len(results)}/{len(targets)}.",
-          flush=True)
+    print(f"rescan complete. Responded: {len(results)}/{len(targets)}; "
+          f"marked offline: {sum(offline_counts)}.", flush=True)
     try:
         scanner.prune_old_history()
     except Exception:
