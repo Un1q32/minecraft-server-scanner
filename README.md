@@ -479,17 +479,20 @@ backend skips rounds whose probe count exceeds its cap.
 #### Whitelist filler loop
 
     python mcscan.py --whitelist-loop
-    python mcscan.py --whitelist-loop --whitelist-interval 10 --sync-every 600
+    python mcscan.py --whitelist-loop --sync-every 600
 
 Runs forever and fills in whitelist verdicts for servers that do not have
 one yet. It selects only rows that are marked online (`online != 0`) and
-whose whitelist column is empty, so offline servers are never probed, and
-it probes one server every `--whitelist-interval` seconds (default 5) to
-stay well under Mojang's rate limits. The shared DB is synced every
-`--sync-every` seconds (default 300), so verdicts from other nodes are
-downloaded and this node's new verdicts are published. It needs at least
-one usable account in `mc_accounts.json`, plus `cryptography` (or
-`pycryptodome` as the fallback) for authenticated login probes.
+whose whitelist column is empty, so offline servers are never probed.
+Servers are processed back-to-back: cracked servers return immediately and
+trigger no delay, while online-mode Mojang contacts are throttled to one
+per account every 10 seconds and one globally every 5 seconds. The shared
+DB is synced every `--sync-every` seconds (default 300), so verdicts from
+other nodes are downloaded and this node's new verdicts are published.
+`--whitelist-interval` adds an optional extra gap between probes (default
+0). It needs at least one usable account in `mc_accounts.json`, plus
+`cryptography` (or `pycryptodome` as the fallback) for authenticated login
+probes.
 
 The account rotation and 60-second rate-limit cooldown from
 `--recheck-whitelist` apply here too; a second consecutive rate limit after
@@ -721,7 +724,9 @@ and the Mojang join runs on the same connection. This does not depend on
 the stored cracked verdict, and the handshake corrects that stored state
 when it disagrees: an offline accept records cracked, while an Encryption
 Request records online-mode. A UUID-less imported account resolves its
-profile and reconnects once before authenticating.
+profile and reconnects once before authenticating. Mojang contacts are
+paced to one per account every 10 seconds and one globally every 5 seconds;
+cracked probes are never delayed by either timer.
 Mojang sessionserver rate limits (HTTP 429/503) are detected automatically:
 the probe retries the same server with another stored account, and the
 rate-limited account is not used again for 60 seconds. If the next login

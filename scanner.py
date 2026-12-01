@@ -267,10 +267,12 @@ PROXIES_FILE = "proxies.json"
 PROXY_TEST_HOST = "api.minecraftservices.com"
 PROXY_TEST_PORT = 443
 # Cracked (offline-mode) whitelist probes run in parallel with no throttle and
-# never touch Mojang auth. Online-mode probes still pace themselves with
-# WHITELIST_PROBE_DELAY and Mojang backoff, just as before.
+# never touch Mojang auth. Online-mode probes reserve Mojang contact slots:
+# one per account every 10s, and one globally every 5s (Mojang rate-limits by
+# IP as well as account).
 WHITELIST_VERIFY_WORKERS = 20
-WHITELIST_PROBE_DELAY = 2.5
+MOJANG_ACCOUNT_PROBE_COOLDOWN = 10.0
+MOJANG_GLOBAL_PROBE_COOLDOWN = 5.0
 WHITELIST_ACCOUNT_COOLDOWN = 60
 WHITELIST_ACCOUNT_COOLDOWN_ESCALATED = 300
 MOJANG_RATE_LIMIT_COOLDOWN = 45
@@ -359,10 +361,10 @@ def shutdown_requested():
 _SERVER_DB_TAB_INSTANCE = None
 # Throttle for online-mode (Mojang-authenticated) whitelist probes only.
 # Cracked/offline probes never touch this. The lock spaces the *start* of
-# each online probe by WHITELIST_PROBE_DELAY, matching the old serial pacing
-# even though probes now run in a thread pool.
+# Mojang contacts: per account and globally by IP.
 _WHITELIST_ONLINE_THROTTLE_LOCK = threading.Lock()
-_WHITELIST_LAST_ONLINE_PROBE = {}
+_MOJANG_ACCOUNT_NEXT = {}
+_MOJANG_GLOBAL_NEXT = [0.0]
 # Remembers each server's protocol number from earlier status pings so the
 # whitelist check can open its single login connection straight away instead
 # of doing a status ping first (Paper kicks rapid reconnects with
@@ -4336,6 +4338,9 @@ def clear_account_rate_limits():
     with _ACCOUNT_COOLDOWN_LOCK:
         _ACCOUNT_COOLDOWN_UNTIL.clear()
         _ACCOUNT_RATE_STREAK.clear()
+    with _WHITELIST_ONLINE_THROTTLE_LOCK:
+        _MOJANG_ACCOUNT_NEXT.clear()
+        _MOJANG_GLOBAL_NEXT[0] = 0.0
 
 
 def wait_for_whitelist_account(accounts, skip_keys=None, stop_event=None):
@@ -5633,29 +5638,30 @@ def read_login_plugin_channel(buf, pos):
 
 
 def _throttle_online_whitelist_probe(account=None):
-    """Space out online-mode (Mojang) probes by WHITELIST_PROBE_DELAY.
+    """Reserve the next Mojang contact slot for this account and IP.
 
-    Cracked/offline probes never call this. Spacing is per account, so bulk
-    scans rotating many tokens stay parallel while each individual account
-    keeps the same pacing as the old serial loop (which also protects that
-    account from Mojang sessionserver rate limits).
+    Cracked/offline probes never call this. Each Mojang contact waits for
+    both timers: 10 seconds per account and 5 seconds globally. The timers
+    are set when the slot is reserved, before the sessionserver request.
     """
-    if WHITELIST_PROBE_DELAY <= 0:
-        return
     try:
         key = _account_key(account) if account else ""
     except Exception:
         key = ""
     if not key:
         key = "shared"
-    with _WHITELIST_ONLINE_THROTTLE_LOCK:
-        last = _WHITELIST_LAST_ONLINE_PROBE.get(key, 0.0)
-        now = time.monotonic()
-        wait = WHITELIST_PROBE_DELAY - (now - last)
-        if wait > 0:
-            time.sleep(wait)
+    while True:
+        with _WHITELIST_ONLINE_THROTTLE_LOCK:
             now = time.monotonic()
-        _WHITELIST_LAST_ONLINE_PROBE[key] = now
+            wait = max(_MOJANG_ACCOUNT_NEXT.get(key, 0.0),
+                       _MOJANG_GLOBAL_NEXT[0]) - now
+            if wait <= 0:
+                _MOJANG_ACCOUNT_NEXT[key] = (
+                    now + max(0.0, MOJANG_ACCOUNT_PROBE_COOLDOWN))
+                _MOJANG_GLOBAL_NEXT[0] = (
+                    now + max(0.0, MOJANG_GLOBAL_PROBE_COOLDOWN))
+                return
+        time.sleep(wait)
 
 
 def _compute_mod_warning(status_data, version_hint):
@@ -5803,7 +5809,6 @@ def whitelist_login_probe(host, port=25565, account=None, protocol=None, proxy=N
                             # profile.
                             use_auth_start = True
                             reconnect_needed = True
-                            _throttle_online_whitelist_probe(account)
                             break
                         if not _CRYPTO_AVAILABLE:
                             return None, append_mod_warning(
@@ -6332,10 +6337,11 @@ def run_whitelist_verifier_async(entries, account, callback, progress_cb=None, w
 
     Cracked (offline-mode) servers accept the account-style Login Start
     without Mojang auth, so they run fully parallel with no throttle. Only
-    online-mode servers take the Mojang path, which is still spaced by
-    WHITELIST_PROBE_DELAY. A Mojang 429/503 rate limit is retried with a
-    different stored account; if the only account is rate-limited, or a second
-    account is also rate-limited, the server keeps its previous verdict.
+    online-mode servers take the Mojang path, which reserves a slot with the
+    10-second per-account and 5-second global Mojang throttles. A Mojang
+    429/503 rate limit is retried with a different stored account; if the
+    only account is rate-limited, or a second account is also rate-limited,
+    the server keeps its previous verdict.
 
     There is no active account: each entry takes the next stored account in
     rotation (the passed account is only a fallback when storage is empty).

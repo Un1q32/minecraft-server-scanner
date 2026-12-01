@@ -68,7 +68,7 @@ import scanner
 # --- tunables -------------------------------------------------------------
 DEFAULT_SCAN_DURATION = 300     # per-round time box (matscan: 5 min)
 DEFAULT_SYNC_EVERY = 300        # shared-DB sync cadence
-DEFAULT_WHITELIST_INTERVAL = 5.0  # seconds between whitelist-filler probes
+DEFAULT_WHITELIST_INTERVAL = 0.0  # optional extra gap between whitelist probes
 WHITELIST_IDLE_INTERVAL = 60.0    # poll for new blank rows when none are left
 DEFAULT_RESCAN_EVERY = 2        # normal rounds between rescan rounds
 HIGH_RES_RESCAN_SPACING = 1800  # --high-res: 30 minutes between rescans
@@ -1039,13 +1039,15 @@ def run_whitelist_loop(*, interval=DEFAULT_WHITELIST_INTERVAL,
                        stop_event=None, max_checks=None, log=print):
     """Fill missing whitelist verdicts for online servers, slowly.
 
-    One server is probed every ``interval`` seconds (default 5), which keeps
-    Mojang sessionserver traffic gentle. Only ``online != 0`` rows with an
-    empty whitelist column are selected, so offline servers are never
-    whitelist-checked. Rate-limited accounts are skipped by the shared
-    account cooldown in ``scanner``; when every account is cooling the probe
-    waits for the first one to recover. The shared DB is synced every
-    ``sync_every`` seconds.
+    Servers are processed back-to-back. Cracked servers finish immediately
+    without touching Mojang; online-mode probes are paced inside the probe by
+    the per-account 10-second and global 5-second Mojang throttles. Only
+    ``online != 0`` rows with an empty whitelist column are selected, so
+    offline servers are never whitelist-checked. Rate-limited accounts are
+    skipped by the shared account cooldown in ``scanner``; when every account
+    is cooling the probe waits for the first one to recover. ``interval`` is
+    an optional extra gap between probes (default 0). The shared DB is synced
+    every ``sync_every`` seconds.
     """
     try:
         interval = max(0.0, float(interval))
@@ -1075,7 +1077,11 @@ def run_whitelist_loop(*, interval=DEFAULT_WHITELIST_INTERVAL,
         token = (cfg.get("token", "") or "").strip()
     except Exception:
         pass
-    log(f"whitelist loop: 1 online server every {interval:g}s; "
+    gap = (f"extra probe gap {interval:g}s" if interval > 0
+           else "no extra probe gap")
+    log(f"whitelist loop: {gap}; Mojang contact limits "
+        f"{scanner.MOJANG_ACCOUNT_PROBE_COOLDOWN:g}s/account, "
+        f"{scanner.MOJANG_GLOBAL_PROBE_COOLDOWN:g}s global; "
         f"shared-DB sync every {sync_every}s "
         f"({'enabled' if url and token else 'skipped: no netdb.json'})")
     cursor = 0
@@ -1085,9 +1091,11 @@ def run_whitelist_loop(*, interval=DEFAULT_WHITELIST_INTERVAL,
     last_sync = 0.0
 
     def _pause(empty=False):
+        if not empty and interval <= 0:
+            # No unconditional delay after a probe: cracked servers return
+            # immediately and the next server is checked right away.
+            return
         delay = interval
-        if delay <= 0:
-            delay = 1.0 if empty else 0.05
         if empty:
             # Avoid a full-table scan every few seconds once the backlog is
             # empty; new rows can wait a minute.
@@ -1096,7 +1104,8 @@ def run_whitelist_loop(*, interval=DEFAULT_WHITELIST_INTERVAL,
             # Wake up in time for the next sync even when probes are spaced
             # further apart than the sync cadence.
             delay = min(delay, max(1.0, float(sync_every)))
-        stop_event.wait(delay)
+        if delay > 0:
+            stop_event.wait(delay)
 
     while not stop_event.is_set():
         now = time.monotonic()

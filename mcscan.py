@@ -1136,13 +1136,14 @@ def main(argv=None):
         "--whitelist-loop", "--whitelist-continuous", dest="whitelist_loop",
         action="store_true",
         help="run forever, checking online DB servers whose whitelist status "
-             "is still blank, one every --whitelist-interval seconds, and "
-             "syncing the shared DB periodically")
+             "is still blank; cracked probes run without delay and Mojang "
+             "contacts are throttled per account/IP; syncs periodically")
     parser.add_argument(
         "--whitelist-interval", type=float,
-        default=5.0, metavar="SECS",
-        help="seconds between whitelist probes in --whitelist-loop "
-             "(default: 5)")
+        default=0.0, metavar="SECS",
+        help="optional extra gap between whitelist probes in "
+             "--whitelist-loop (default: 0; Mojang contacts have their own "
+             "per-account and global throttles)")
     parser.add_argument(
         "--high-res", "--hi-res", dest="high_res", action="store_true",
         help="run the continuous loop in rescan-focused high-resolution "
