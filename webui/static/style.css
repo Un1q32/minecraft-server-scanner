@@ -95,6 +95,15 @@ button:disabled {
   opacity: 0.85;
 }
 
+.dbProgress {
+  flex: 0 1 180px;
+  min-width: 100px;
+  height: 12px;
+  margin-left: 6px;
+  vertical-align: middle;
+  accent-color: var(--sel);
+}
+
 /* ----------------------------------------------------------------- table */
 .split {
   display: flex;

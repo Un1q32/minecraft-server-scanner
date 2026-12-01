@@ -681,7 +681,9 @@ query and sort. It never starts a scan or a sync.
 
 The viewer first tries `servers.db.zst` and falls back to `servers.db` plus
 `servers.db-wal`. A compressed snapshot avoids serving the live WAL and
-typically transfers about a third as many bytes.
+typically transfers about a third as many bytes. The toolbar shows a
+download progress bar with bytes and percentage, then an indeterminate bar
+while the downloaded snapshot is decompressed and prepared.
 
 `dbserver.py` maintains that file automatically by default: it writes
 `<db>.zst` next to the database. Writes only signal a background worker; it

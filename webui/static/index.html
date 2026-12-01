@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MC Server DB</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=12">
 </head>
 <body>
   <header class="toolbar">
@@ -15,6 +15,8 @@
     </label>
     <button id="copyBtn" type="button">Copy IP(s)</button>
     <button id="refreshBtn" type="button">Refresh</button>
+    <progress id="dbProgress" class="dbProgress" max="100" value="0"
+              aria-label="Database download progress" hidden></progress>
     <span id="status" class="status">Loading…</span>
   </header>
 
@@ -49,6 +51,6 @@
 
   <script src="core.js?v=11"></script>
   <script src="fzstd.js?v=11"></script>
-  <script src="app.js?v=11"></script>
+  <script src="app.js?v=12"></script>
 </body>
 </html>

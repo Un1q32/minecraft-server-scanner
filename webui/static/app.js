@@ -55,6 +55,7 @@ const searchInput = document.getElementById("search");
 const copyBtn = document.getElementById("copyBtn");
 const refreshBtn = document.getElementById("refreshBtn");
 const statusEl = document.getElementById("status");
+const dbProgress = document.getElementById("dbProgress");
 const gridScroll = document.getElementById("gridScroll");
 const grid = document.getElementById("grid");
 const headerRow = document.getElementById("headerRow");
@@ -109,6 +110,87 @@ function plural(n, word) {
 
 function assetUrl(path) {
   return new URL(path, document.baseURI).href;
+}
+
+function formatBytes(bytes) {
+  const units = ["B", "KiB", "MiB", "GiB"];
+  let value = Number(bytes) || 0;
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024;
+    index += 1;
+  }
+  return `${value.toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
+}
+
+function showDownloadProgress(label, loaded, total) {
+  dbProgress.hidden = false;
+  if (total > 0) {
+    dbProgress.max = total;
+    dbProgress.value = Math.min(loaded, total);
+    const percent = Math.min(100, Math.floor((loaded / total) * 100));
+    setStatus(`${label} ${formatBytes(loaded)} / ${formatBytes(total)} (${percent}%)`);
+  } else {
+    dbProgress.removeAttribute("value");
+    setStatus(`${label} ${formatBytes(loaded)}`);
+  }
+}
+
+function showIndeterminateProgress(label) {
+  dbProgress.hidden = false;
+  dbProgress.removeAttribute("value");
+  setStatus(`${label}…`);
+}
+
+function hideProgress() {
+  dbProgress.hidden = true;
+  dbProgress.removeAttribute("value");
+}
+
+function yieldToPaint() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+async function fetchBytesWithProgress(url, label) {
+  const response = await fetch(url, { cache: "no-store" });
+  if (!response.ok) {
+    return { response, bytes: null };
+  }
+  const lengthHeader = response.headers.get("Content-Length");
+  const total = lengthHeader ? Number(lengthHeader) : 0;
+  showDownloadProgress(label, 0, total);
+  if (!response.body || typeof response.body.getReader !== "function") {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    showDownloadProgress(label, bytes.byteLength, total || bytes.byteLength);
+    return { response, bytes };
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let loaded = 0;
+  let lastPaint = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    if (value) {
+      chunks.push(value);
+      loaded += value.length;
+      const now = performance.now();
+      if (now - lastPaint >= 100 || (total > 0 && loaded >= total)) {
+        showDownloadProgress(label, loaded, total);
+        lastPaint = now;
+      }
+    }
+  }
+  showDownloadProgress(label, loaded, total || loaded);
+  const bytes = new Uint8Array(loaded);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return { response, bytes };
 }
 
 function loadScript(path) {
@@ -1205,14 +1287,20 @@ async function decompressZstd(bytes) {
 }
 
 async function loadDatabase() {
+  hideProgress();
   let compressed = false;
   try {
     setStatus("Loading compressed database…");
-    const zst = await fetch(assetUrl(`servers.db.zst?ts=${Date.now()}`),
-                            { cache: "no-store" });
-    if (zst.ok && typeof fzstd !== "undefined" && fzstd.decompress) {
-      const packed = new Uint8Array(await zst.arrayBuffer());
+    const { response: zst, bytes: packed } = await fetchBytesWithProgress(
+      assetUrl(`servers.db.zst?ts=${Date.now()}`),
+      "Downloading compressed database");
+    if (zst.ok && packed && (typeof DecompressionStream === "function"
+        || (typeof fzstd !== "undefined" && fzstd.decompress))) {
+      showIndeterminateProgress("Decompressing database");
+      await yieldToPaint();
       const bytes = await decompressZstd(packed);
+      showIndeterminateProgress("Preparing database");
+      await yieldToPaint();
       core.FS.writeFile("/servers.db", bytes);
       try {
         core.FS.unlink("/servers.db-wal");
@@ -1229,21 +1317,27 @@ async function loadDatabase() {
   }
   if (!compressed) {
     setStatus("Loading database…");
-    const response = await fetch(assetUrl(`servers.db?ts=${Date.now()}`),
-                                 { cache: "no-store" });
+    const { response, bytes } = await fetchBytesWithProgress(
+      assetUrl(`servers.db?ts=${Date.now()}`),
+      "Downloading database");
     if (!response.ok) {
       const detail = (await response.text().catch(() => "")).trim();
       throw new Error(`HTTP ${response.status} loading servers.db${detail ? `: ${detail}` : ""}`);
     }
-    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (!bytes) {
+      throw new Error("empty database response");
+    }
+    showIndeterminateProgress("Preparing database");
+    await yieldToPaint();
     core.FS.writeFile("/servers.db", bytes);
 
     // WAL mode keeps recent commits in servers.db-wal until a checkpoint.
     // Serve that existing file too; it is not a snapshot, just the live sidecar.
-    const wal = await fetch(assetUrl(`servers.db-wal?ts=${Date.now()}`),
-                            { cache: "no-store" });
-    if (wal.ok) {
-      core.FS.writeFile("/servers.db-wal", new Uint8Array(await wal.arrayBuffer()));
+    const { response: wal, bytes: walBytes } = await fetchBytesWithProgress(
+      assetUrl(`servers.db-wal?ts=${Date.now()}`),
+      "Downloading database WAL");
+    if (wal.ok && walBytes) {
+      core.FS.writeFile("/servers.db-wal", walBytes);
     } else {
       try {
         core.FS.unlink("/servers.db-wal");
@@ -1253,6 +1347,8 @@ async function loadDatabase() {
     }
   }
 
+  showIndeterminateProgress("Opening database");
+  await yieldToPaint();
   if (mc.open("/servers.db") !== 0) {
     throw new Error(mc.error() || "could not open database");
   }
@@ -1262,6 +1358,7 @@ async function loadDatabase() {
   }
   rowCount = count;
   totalCount = mc.total();
+  hideProgress();
 }
 
 async function refreshDatabase() {
@@ -1278,6 +1375,7 @@ async function refreshDatabase() {
   } catch (error) {
     setStatus(`Refresh failed: ${String(error)}`);
   } finally {
+    hideProgress();
     refreshing = false;
     refreshBtn.disabled = false;
     refreshBtn.textContent = "Refresh";
@@ -1364,6 +1462,7 @@ async function boot() {
       searchInput.focus();
     }
   } catch (error) {
+    hideProgress();
     setStatus(`Load failed: ${String(error)}`);
     detailEl.textContent = `Could not load the database.\n\n${String(error)}`;
   }
