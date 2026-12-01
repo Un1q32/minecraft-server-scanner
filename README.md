@@ -356,7 +356,9 @@ port-spray/NAT artifact cannot inflate a strategy's score. The scanner also
 checks that identity against `servers.db` before inserting a result: a new
 mirror port is flagged as a duplicate, not stored as a new row (the existing
 representative is refreshed instead), and excluded from the round counters
-and strategy score. Scores persist in `strategies.json`
+and strategy score. Already stored ports are refreshed normally, so
+rescanning a legacy duplicate does not leave it looking stale. Scores persist
+in `strategies.json`
 (`--state-file`); 90% of rounds take the best strategy, 10% explore a
 random one, and untried strategies go first so the empty case bootstraps
 with `slash0`.

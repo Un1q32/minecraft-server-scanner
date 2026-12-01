@@ -751,9 +751,10 @@ def _record_server_result_locked(con, result, source, now):
 
     # Port mirrors: the same host answering with the same MOTD/version/
     # protocol on several ports.  The batch dedupe pass uses this exact
-    # signature too.  If another row already represents the group, do not
-    # add (or keep refreshing) a duplicate, and flag the result so strategy
-    # scoring ignores it.
+    # signature too.  A *new* mirror port is not inserted; it is redirected
+    # to the existing representative.  A row that is already in the DB is
+    # still refreshed normally, otherwise rescanning a legacy duplicate
+    # would leave its last_seen stale forever.
     signature = db_format.dedupe_signature(motd, version, protocol)
     canonical = None
     # An empty MOTD/version is not enough identity to call another port a
@@ -773,20 +774,28 @@ def _record_server_result_locked(con, result, source, now):
         except Exception:
             canonical = None
     if canonical and canonical[0] != ip_port:
+        existing = None
         try:
-            result["duplicate"] = True
-            result["duplicate_of"] = canonical[0]
+            existing = con.execute(
+                "SELECT 1 FROM server_state WHERE ip_port=?",
+                (ip_port,)).fetchone()
         except Exception:
-            pass
-        # Refresh the existing representative instead of adding the mirror.
-        # The round still ignores this result for strategy scoring.
-        redirected = strict_ip_port(canonical[0])
-        if redirected:
-            ip_port = redirected
+            existing = None
+        if existing is None:
             try:
-                host, port = split_host_port(ip_port)
+                result["duplicate"] = True
+                result["duplicate_of"] = canonical[0]
             except Exception:
                 pass
+            # Refresh the existing representative instead of adding the
+            # mirror.  New mirrors are hidden from strategy scoring.
+            redirected = strict_ip_port(canonical[0])
+            if redirected:
+                ip_port = redirected
+                try:
+                    host, port = split_host_port(ip_port)
+                except Exception:
+                    pass
 
     # Only an authoritative cracked/whitelist probe may persist a verdict.
     if db_format.source_is_cracked_verdict(source):
