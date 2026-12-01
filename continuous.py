@@ -66,7 +66,6 @@ import time
 import scanner
 
 # --- tunables -------------------------------------------------------------
-SLEEP_SECS = 10                 # quiet gap between rounds (attribution)
 DEFAULT_SCAN_DURATION = 300     # per-round time box (matscan: 5 min)
 DEFAULT_SYNC_EVERY = 300        # shared-DB sync cadence
 DEFAULT_RESCAN_EVERY = 2        # normal rounds between rescan rounds
@@ -78,11 +77,8 @@ DEEP_PORT_HI = 65535
 REVIVED_AFTER = 7 * 86400       # unseen this long -> a find is a "revival"
 DENSE_SUBNET_IPS = 32           # slash16b: only /16s with this many IPs
 DENSE_IP_SERVERS = 8            # slash32c: only IPs with this many servers
-OFFLINE_RESCAN_MAX = 500        # offline hosts sampled per online rescan round
+OFFLINE_RESCAN_MAX = 500        # offline hosts merged into an online rescan
 OFFLINE_RESCAN_MAX_IDLE = 2000  # offline hosts when no online rescan is due
-OFFLINE_RESCAN_SHARE = 0.15     # max share of scan_duration spent on offline
-OFFLINE_RESCAN_BUDGET_MIN = 15.0
-OFFLINE_RESCAN_BUDGET_MAX = 60.0
 OFFLINE_RESCAN_RECENT_SHARE = 0.75  # quota for 1-7 day old offline rows
 OFFLINE_RESCAN_FRESH_SHARE = 0.25   # quota for offline rows seen in the last day
 OFFLINE_RESCAN_RECENT_AGE = 7 * 86400
@@ -405,8 +401,8 @@ def rescan_targets(rows, tier):
 def rescan_targets_split(rows, tier):
     """(online_targets, offline_targets) for the main rescan loop.
 
-    The loop processes online targets with the round budget and samples a
-    bounded slice of offline targets in a separate recovery phase.
+    The loop merges a bounded offline sample into the online target list so
+    both buckets are checked in the same sweep.
     """
     online, offline = _rescan_rows(rows, tier)
     online_targets = _rows_to_targets(online, tier)
@@ -1583,62 +1579,25 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                 print(f"  selected {len(online_targets)} online / "
                       f"{len(offline_targets)} offline target(s) in "
                       f"{time.time() - select_started:.1f}s", flush=True)
-                # Offline rows are not a last resort: a bounded random
-                # sample is always checked, so false-offline hosts return to
-                # the online tiers instead of waiting for an empty round.
+                # Offline recovery shares the normal rescan: the sample is
+                # appended to the online target list, so their handshake
+                # timeouts overlap instead of running as a second phase.
                 rescan_deadline = time.monotonic() + max(30, scan_duration)
-                offline_checked = 0
+                offline_sample = []
+                fresh_quota = recent_quota = older_quota = 0
                 if offline_targets:
-                    has_online = bool(online_targets)
-                    cap = (OFFLINE_RESCAN_MAX if has_online
+                    cap = (OFFLINE_RESCAN_MAX if online_targets
                            else OFFLINE_RESCAN_MAX_IDLE)
                     (offline_sample, fresh_quota, recent_quota,
                      older_quota) = _sample_offline(offline_targets, cap)
-                    remaining = max(0.0, rescan_deadline - time.monotonic())
-                    if has_online:
-                        budget = min(
-                            remaining,
-                            max(OFFLINE_RESCAN_BUDGET_MIN,
-                                min(OFFLINE_RESCAN_BUDGET_MAX,
-                                    scan_duration * OFFLINE_RESCAN_SHARE)))
-                    else:
-                        budget = remaining
-                    if offline_sample and budget > 1:
-                        offline_ips = [f"{spec}:{port}"
-                                       for spec, port in offline_sample]
-                        offline_deadline = min(
-                            rescan_deadline, time.monotonic() + budget)
-
-                        class _OfflineDeadline:
-                            def is_set(self):
-                                return (stop_event.is_set()
-                                        or time.monotonic() >= offline_deadline)
-
-                        print(f"  offline recovery: probing "
-                              f"{len(offline_ips)} of "
+                    if offline_sample:
+                        print(f"  offline recovery: merged "
+                              f"{len(offline_sample)} of "
                               f"{len(offline_targets)} candidate(s) "
                               f"({fresh_quota} <=24h, {recent_quota} 1-7d, "
-                              f"{older_quota} >7d) for up to "
-                              f"{budget:.0f}s", flush=True)
-                        status.start(f"round {rounds} offline recovery")
-                        try:
-                            offline_batch, _ = scanner.scan_servers_gui(
-                                offline_ips,
-                                on_result=(lambda r, _line:
-                                           on_hit(r) if r else None),
-                                stop_event=_OfflineDeadline(),
-                                record_failures=True,
-                                confirm_failures=True)
-                            results.extend(offline_batch)
-                            offline_checked = len(offline_ips)
-                            print(f"  offline recovery: "
-                                  f"{len(offline_batch)} responded", flush=True)
-                        except Exception as exc:
-                            print(f"  offline recovery failed: {exc}",
-                                  flush=True)
-                        finally:
-                            status.stop()
-                targets = online_targets
+                              f"{older_quota} >7d) into this rescan",
+                              flush=True)
+                targets = online_targets + offline_sample
                 if targets:
                     # Keep per-target ports: group by port for the sweep.
                     by_port = {}
@@ -1722,8 +1681,7 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     finally:
                         status.stop()
                 else:
-                    if not offline_checked:
-                        print("  nothing due")
+                    print("  nothing due")
 
             elapsed = max(0.0, time.time() - started)
             new, new_def, revived = _classify(
@@ -1760,13 +1718,6 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                 break
             if stop_event.is_set():
                 break
-            if SLEEP_SECS:
-                print(f"  sleeping {SLEEP_SECS}s")
-                # Wait in slices so Ctrl-C stays responsive.
-                for _ in range(SLEEP_SECS * 10):
-                    if stop_event.is_set():
-                        break
-                    time.sleep(0.1)
     except KeyboardInterrupt:
         print("\ninterrupted.")
         stop_event.set()
