@@ -490,11 +490,12 @@ downloaded and this node's new verdicts are published. It needs at least
 one usable account in `mc_accounts.json`.
 
 The account rotation and 60-second rate-limit cooldown from
-`--recheck-whitelist` apply here too. A rate-limited probe leaves the row
-blank so it can be tried again later; rows that already have any label
-(including `Unknown`) are not selected. Use `--recheck-whitelist` to force
-a recheck of specific rows, and `--rounds N` to stop after N probes for
-testing. This is a separate process, so it can run alongside
+`--recheck-whitelist` apply here too; a second consecutive rate limit after
+the cooldown expires parks the account for 5 minutes. A rate-limited probe
+leaves the row blank so it can be tried again later; rows that already have
+any label (including `Unknown`) are not selected. Use `--recheck-whitelist`
+to force a recheck of specific rows, and `--rounds N` to stop after N
+probes for testing. This is a separate process, so it can run alongside
 `--continuous` on the same database.
 
 #### Running several machines
@@ -716,11 +717,12 @@ answered without an account; online-mode probes rotate the accounts stored
 in `mc_accounts.json`, exactly like the GUI's Check Whitelist button.
 Mojang sessionserver rate limits (HTTP 429/503) are detected automatically:
 the probe retries the same server with another stored account, and the
-rate-limited account is not used again for 60 seconds. If every stored
-account is cooling down, the recheck sleeps until one is available again
-instead of skipping or failing the remaining servers. If only one account
-exists, or a second account is also rate-limited, that server keeps its
-previous whitelist verdict instead of being marked unknown.
+rate-limited account is not used again for 60 seconds. If the next login
+after that wait is rate-limited again, the account is parked for 5 minutes.
+If every stored account is cooling down, the recheck sleeps until one is
+available again instead of skipping or failing the remaining servers. If
+only one account exists, or a second account is also rate-limited, that
+server keeps its previous whitelist verdict instead of being marked unknown.
 
 ## Web DB viewer (`webui`)
 

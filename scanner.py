@@ -272,6 +272,7 @@ PROXY_TEST_PORT = 443
 WHITELIST_VERIFY_WORKERS = 20
 WHITELIST_PROBE_DELAY = 2.5
 WHITELIST_ACCOUNT_COOLDOWN = 60
+WHITELIST_ACCOUNT_COOLDOWN_ESCALATED = 300
 MOJANG_RATE_LIMIT_COOLDOWN = 45
 MOJANG_JOIN_RETRIES = 2
 NETWORK_SCAN_WORKERS = 500
@@ -4264,26 +4265,61 @@ def next_mc_account(pool=None):
 
 _ACCOUNT_COOLDOWN_LOCK = threading.Lock()
 _ACCOUNT_COOLDOWN_UNTIL = {}     # account key -> monotonic expiry
+_ACCOUNT_RATE_STREAK = {}        # account key -> consecutive rate limits
 
 
 def mark_account_rate_limited(account, cooldown=None):
     """Stop using this account for whitelist probes for a cooldown period.
 
-    Called when Mojang returns 429/503. The account is skipped by every
-    whitelist verifier thread until the cooldown expires.
+    Called when Mojang returns 429/503. The first hit cools the account for
+    60 seconds. If the next login after that cooldown is rate-limited again,
+    the account is parked for 5 minutes instead. A non-rate-limited probe
+    resets the streak.
     """
     key = _account_key(account)
     if not key:
         return
-    if cooldown is None:
-        cooldown = WHITELIST_ACCOUNT_COOLDOWN
-    try:
-        until = time.monotonic() + max(0.0, float(cooldown))
-    except Exception:
-        return
+    now = time.monotonic()
     with _ACCOUNT_COOLDOWN_LOCK:
-        if until > _ACCOUNT_COOLDOWN_UNTIL.get(key, 0.0):
+        prev_until = _ACCOUNT_COOLDOWN_UNTIL.get(key, 0.0)
+        streak = _ACCOUNT_RATE_STREAK.get(key, 0)
+        if cooldown is None:
+            if prev_until > now:
+                # Another in-flight probe hit the same limit before the
+                # cooldown expired; this is not a post-wait retry, so do not
+                # escalate.
+                delay = max(float(WHITELIST_ACCOUNT_COOLDOWN),
+                            prev_until - now)
+            elif streak:
+                delay = float(WHITELIST_ACCOUNT_COOLDOWN_ESCALATED)
+            else:
+                delay = float(WHITELIST_ACCOUNT_COOLDOWN)
+        else:
+            try:
+                delay = max(0.0, float(cooldown))
+            except Exception:
+                return
+        until = now + delay
+        if until > prev_until:
             _ACCOUNT_COOLDOWN_UNTIL[key] = until
+        if cooldown is None and prev_until <= now:
+            _ACCOUNT_RATE_STREAK[key] = min(2, streak + 1)
+
+
+def reset_account_rate_limit_streak(account):
+    """Clear an account's consecutive rate-limit streak after a normal probe.
+
+    Ignored while the account is still cooling, so an in-flight success from
+    before the rate limit cannot erase the escalation.
+    """
+    key = _account_key(account)
+    if not key:
+        return
+    now = time.monotonic()
+    with _ACCOUNT_COOLDOWN_LOCK:
+        if _ACCOUNT_COOLDOWN_UNTIL.get(key, 0.0) > now:
+            return
+        _ACCOUNT_RATE_STREAK.pop(key, None)
 
 
 def account_rate_limit_remaining(account):
@@ -4299,6 +4335,7 @@ def clear_account_rate_limits():
     """Forget all account cooldowns (used by tests/manual resets)."""
     with _ACCOUNT_COOLDOWN_LOCK:
         _ACCOUNT_COOLDOWN_UNTIL.clear()
+        _ACCOUNT_RATE_STREAK.clear()
 
 
 def wait_for_whitelist_account(accounts, skip_keys=None, stop_event=None):
@@ -6248,6 +6285,7 @@ def probe_whitelist_entry_with_accounts(entry, account=None, stop_event=None):
             if rate_hits >= 2 or len(usable) <= 1:
                 break
             continue
+        reset_account_rate_limit_streak(acct)
         if _is_token_auth_failure(message) and len(tried) < len(usable):
             continue
         break
@@ -6431,6 +6469,7 @@ def run_bulk_whitelist_verifier_async(entries, accounts, proxies, callback, prog
                         if rate_hits >= 2 or len(accounts) <= 1:
                             break
                         continue
+                    reset_account_rate_limit_streak(account)
                     if _is_token_auth_failure(message):
                         # token is bad for Mojang auth -> exclude it and retry this
                         # same server with a different token.
