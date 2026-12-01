@@ -271,6 +271,7 @@ PROXY_TEST_PORT = 443
 # WHITELIST_PROBE_DELAY and Mojang backoff, just as before.
 WHITELIST_VERIFY_WORKERS = 20
 WHITELIST_PROBE_DELAY = 2.5
+WHITELIST_ACCOUNT_COOLDOWN = 60
 MOJANG_RATE_LIMIT_COOLDOWN = 45
 MOJANG_JOIN_RETRIES = 2
 NETWORK_SCAN_WORKERS = 500
@@ -4260,6 +4261,72 @@ def next_mc_account(pool=None):
     except Exception:
         return acc
 
+
+_ACCOUNT_COOLDOWN_LOCK = threading.Lock()
+_ACCOUNT_COOLDOWN_UNTIL = {}     # account key -> monotonic expiry
+
+
+def mark_account_rate_limited(account, cooldown=None):
+    """Stop using this account for whitelist probes for a cooldown period.
+
+    Called when Mojang returns 429/503. The account is skipped by every
+    whitelist verifier thread until the cooldown expires.
+    """
+    key = _account_key(account)
+    if not key:
+        return
+    if cooldown is None:
+        cooldown = WHITELIST_ACCOUNT_COOLDOWN
+    try:
+        until = time.monotonic() + max(0.0, float(cooldown))
+    except Exception:
+        return
+    with _ACCOUNT_COOLDOWN_LOCK:
+        if until > _ACCOUNT_COOLDOWN_UNTIL.get(key, 0.0):
+            _ACCOUNT_COOLDOWN_UNTIL[key] = until
+
+
+def account_rate_limit_remaining(account):
+    """Seconds before this account may be used again (0 when ready)."""
+    key = _account_key(account)
+    if not key:
+        return 0.0
+    with _ACCOUNT_COOLDOWN_LOCK:
+        return max(0.0, _ACCOUNT_COOLDOWN_UNTIL.get(key, 0.0) - time.monotonic())
+
+
+def clear_account_rate_limits():
+    """Forget all account cooldowns (used by tests/manual resets)."""
+    with _ACCOUNT_COOLDOWN_LOCK:
+        _ACCOUNT_COOLDOWN_UNTIL.clear()
+
+
+def wait_for_whitelist_account(accounts, skip_keys=None):
+    """Return the accounts that are ready for a whitelist probe.
+
+    Accounts in `skip_keys` (already tried for this server) are ignored.
+    While every remaining candidate is in a rate-limit cooldown, this blocks
+    and sleeps until at least one becomes available. Returns [] only when no
+    candidate accounts remain at all.
+    """
+    while True:
+        candidates = []
+        for acc in accounts or []:
+            if not acc or not acc.get("access_token"):
+                continue
+            if skip_keys and _account_key(acc) in skip_keys:
+                continue
+            candidates.append(acc)
+        if not candidates:
+            return []
+        remaining = [(acc, account_rate_limit_remaining(acc))
+                     for acc in candidates]
+        ready = [acc for acc, left in remaining if left <= 0]
+        if ready:
+            return ready
+        delay = min(left for _, left in remaining)
+        time.sleep(max(0.05, delay))
+
 def read_mc_byte_array_from_bytes(buf, pos):
     length, pos = read_varint_from_bytes(buf, pos)
     end = pos + length
@@ -6143,7 +6210,12 @@ def run_whitelist_verifier_async(entries, account, callback, progress_cb=None, w
                 result, message = None, str(exc)
         else:
             while True:
-                account = next_mc_account(pool)
+                # Blocks while every untried account is on its rate-limit
+                # cooldown, which is normal with a single stored account.
+                ready = wait_for_whitelist_account(usable, tried)
+                if not ready:
+                    break
+                account = next_mc_account(ready)
                 if account is None:
                     break
                 key = _account_key(account)
@@ -6157,7 +6229,10 @@ def run_whitelist_verifier_async(entries, account, callback, progress_cb=None, w
                     result, message = None, str(exc)
                 if whitelist_login_rate_limited(message):
                     rate_hits += 1
-                    if rate_hits >= 2 or len(tried) >= len(usable):
+                    mark_account_rate_limited(account)
+                    # One account, or a second rate limit for this server:
+                    # leave the stored verdict alone.
+                    if rate_hits >= 2 or len(usable) <= 1:
                         break
                     continue
                 if _is_token_auth_failure(message) and len(tried) < len(usable):
@@ -6229,17 +6304,36 @@ def run_bulk_whitelist_verifier_async(entries, accounts, proxies, callback, prog
     account_counter = {"idx": 0}
 
     def _next_account(local_tried):
-        """Pick the next account, skipping excluded/bad tokens and ones already tried."""
-        with account_lock:
-            n = len(accounts)
-            for i in range(n):
-                acc = accounts[(account_counter["idx"] + i) % n]
-                key = _account_key(acc)
-                if key in excluded or key in local_tried:
-                    continue
-                account_counter["idx"] += 1
-                return acc
-        return None
+        """Pick the next usable account, skipping bad tokens, accounts already
+        tried for this server, and accounts in a rate-limit cooldown.
+
+        If every remaining candidate is cooling down, sleep until the first
+        one becomes available. Returns None only when no candidate is left.
+        """
+        while True:
+            with account_lock:
+                n = len(accounts)
+                if not n:
+                    return None
+                candidates = []
+                for i in range(n):
+                    acc = accounts[(account_counter["idx"] + i) % n]
+                    key = _account_key(acc)
+                    if key in excluded or key in local_tried:
+                        continue
+                    candidates.append((i, acc))
+                if not candidates:
+                    return None
+                remaining = [(i, acc, account_rate_limit_remaining(acc))
+                             for i, acc in candidates]
+                ready = [(i, acc) for i, acc, left in remaining if left <= 0]
+                if ready:
+                    offset, acc = ready[0]
+                    account_counter["idx"] = (
+                        account_counter["idx"] + offset + 1) % n
+                    return acc
+                delay = min(left for _, _, left in remaining)
+            time.sleep(max(0.05, delay))
 
     def worker_loop(worker_id):
         proxy = working_proxies[worker_id % len(working_proxies)] if working_proxies else None
@@ -6274,12 +6368,14 @@ def run_bulk_whitelist_verifier_async(entries, accounts, proxies, callback, prog
                     except Exception as exc:
                         result, message = None, str(exc)
                     if whitelist_login_rate_limited(message):
-                        # Mojang rate-limited this account. Try a different
-                        # one, but leave the stored whitelist verdict alone
-                        # after the second rate limit (or when none are left).
+                        # Mojang rate-limited this account. Put it on a
+                        # cooldown so other servers use a different account;
+                        # when every account is cooling the next selection
+                        # sleeps until one is available again.
                         rate_hits += 1
                         rate_message = message
-                        if rate_hits >= 2:
+                        mark_account_rate_limited(account)
+                        if rate_hits >= 2 or len(accounts) <= 1:
                             break
                         continue
                     if _is_token_auth_failure(message):

@@ -514,7 +514,7 @@ def cmd_recheck_whitelist(ips):
         print(f"error: whitelist recheck failed: {exc}", flush=True)
         return 1
 
-    timeout = max(120, 20 * len(entries))
+    timeout = max(120, 60 + scanner.WHITELIST_ACCOUNT_COOLDOWN * len(entries))
     if not done.wait(timeout):
         print("error: whitelist recheck timed out", flush=True)
         return 1
@@ -1091,7 +1091,8 @@ def main(argv=None):
     parser.add_argument(
         "--recheck-whitelist", nargs="+", metavar="IP:PORT", default=None,
         help="probe whitelist status for these servers and update the DB "
-             "(same probes as the GUI's Check Whitelist)")
+             "(same probes as the GUI's Check Whitelist; rate-limited "
+             "accounts cool down for %d seconds)" % scanner.WHITELIST_ACCOUNT_COOLDOWN)
     parser.add_argument(
         "--set-whitelist", nargs=2, metavar=("IP:PORT", "LABEL"), default=None,
         help="store a whitelist verdict observed from a real client join")
