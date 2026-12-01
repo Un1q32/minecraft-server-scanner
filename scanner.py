@@ -3747,6 +3747,63 @@ def refresh_minecraft_account(account):
     upsert_mc_accounts([refreshed])
     return refreshed
 
+_MOJANG_RATE_LIMIT_BODY_MARKERS = (
+    "rate limit", "rate-limit", "ratelimit", "too many requests",
+    "too many request", "too many attempts", "request limit",
+    "try again later", "slow down", "retry after", "http 429",
+)
+_MOJANG_AUTH_BODY_MARKERS = (
+    "invalid session", "invalidcredentials", "invalid credentials",
+    "forbiddenoperation", "invalid token", "expired session",
+    "insufficientprivileges", "userbanned", "multiplayer is disabled",
+    "banned from multiplayer",
+)
+
+
+def _classify_mojang_http_error(exc):
+    """Classify a sessionserver HTTPError as rate limit, auth, or ambiguous.
+
+    Returns ``(is_rate_limit, detail)``. ``True``/``False`` are definitive;
+    ``None`` means a 403 whose body did not identify the cause. Mojang uses
+    403 for throttling as well as bad tokens, so a bare 403 is retried after
+    one token refresh and then treated as throttling.
+    """
+    try:
+        code = int(getattr(exc, "code", 0) or 0)
+    except Exception:
+        code = 0
+    body = ""
+    try:
+        body = exc.read().decode("utf-8", errors="replace")[:1000]
+    except Exception:
+        body = ""
+    detail = " ".join(body.split())[:180]
+    if code == 429:
+        return True, detail
+    if code != 403:
+        return False, detail
+    try:
+        headers = getattr(exc, "headers", None) or {}
+        if headers.get("Retry-After"):
+            return True, detail
+        for name in ("X-RateLimit-Remaining", "X-Rate-Limit-Remaining"):
+            value = headers.get(name)
+            if value is not None:
+                try:
+                    if int(value) <= 0:
+                        return True, detail
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    low = body.lower()
+    if any(marker in low for marker in _MOJANG_RATE_LIMIT_BODY_MARKERS):
+        return True, detail
+    if any(marker in low for marker in _MOJANG_AUTH_BODY_MARKERS):
+        return False, detail
+    return None, detail
+
+
 def ensure_minecraft_session_join(account, server_hash, cooldown=None, retries=None):
     if cooldown is None:
         cooldown = MOJANG_RATE_LIMIT_COOLDOWN
@@ -3759,27 +3816,51 @@ def ensure_minecraft_session_join(account, server_hash, cooldown=None, retries=N
             minecraft_join_server(account, server_hash, verify=False)
             return account
         except urllib.error.HTTPError as exc:
-            if exc.code in (429, 503):
+            is_rate, detail = _classify_mojang_http_error(exc)
+            if is_rate is True:
                 if rate_attempts < retries:
                     rate_attempts += 1
                     time.sleep(cooldown)
                     continue
                 raise MinecraftSessionError(
                     f"Mojang sessionserver rate limited join (HTTP {exc.code})"
+                    + (f": {detail}" if detail else "")
                 )
-            if exc.code not in (401, 403):
-                raise
-            if refreshed_once:
-                raise MinecraftSessionError(f"Session token rejected by Mojang HTTP {exc.code}")
-            try:
-                refreshed = refresh_minecraft_account(account)
-            except Exception:
-                refreshed = None
-            if not refreshed:
-                raise MinecraftSessionError(f"Session token rejected by Mojang HTTP {exc.code}")
-            account = refreshed
-            refreshed_once = True
-            continue
+            if exc.code in (401, 403):
+                if is_rate is None and exc.code == 403:
+                    # Ambiguous 403: try one token refresh, then treat a
+                    # repeated 403 as throttling instead of a bad token.
+                    if refreshed_once:
+                        raise MinecraftSessionError(
+                            f"Mojang sessionserver rate limited join "
+                            f"(HTTP {exc.code})")
+                    try:
+                        refreshed = refresh_minecraft_account(account)
+                    except Exception:
+                        refreshed = None
+                    if not refreshed:
+                        raise MinecraftSessionError(
+                            f"Mojang sessionserver rate limited join "
+                            f"(HTTP {exc.code})")
+                    account = refreshed
+                    refreshed_once = True
+                    continue
+                if refreshed_once:
+                    raise MinecraftSessionError(
+                        f"Session token rejected by Mojang HTTP {exc.code}"
+                        + (f": {detail}" if detail else ""))
+                try:
+                    refreshed = refresh_minecraft_account(account)
+                except Exception:
+                    refreshed = None
+                if not refreshed:
+                    raise MinecraftSessionError(
+                        f"Session token rejected by Mojang HTTP {exc.code}"
+                        + (f": {detail}" if detail else ""))
+                account = refreshed
+                refreshed_once = True
+                continue
+            raise
         except MinecraftSessionError:
             raise
 
@@ -4273,10 +4354,10 @@ _ACCOUNT_RATE_STREAK = {}        # account key -> consecutive rate limits
 def mark_account_rate_limited(account, cooldown=None):
     """Stop using this account for whitelist probes for a cooldown period.
 
-    Called when Mojang returns 429/503. The first hit cools the account for
-    60 seconds. If the next login after that cooldown is rate-limited again,
-    the account is parked for 5 minutes instead. A non-rate-limited probe
-    resets the streak.
+    Called when Mojang returns a rate-limit response (403/429). The first
+    hit cools the account for 60 seconds. If the next login after that
+    cooldown is rate-limited again, the account is parked for 5 minutes
+    instead. A non-rate-limited probe resets the streak.
     """
     key = _account_key(account)
     if not key:
@@ -5837,16 +5918,16 @@ def whitelist_login_probe(host, port=25565, account=None, protocol=None, proxy=N
                             public_key_bytes
                         )
                         try:
-                            # Fail fast on 429: the caller sleeps the cooldown
-                            # with no game connection open, then retries with
-                            # a fresh single connection.
+                            # Fail fast on 403/429: the caller sleeps the
+                            # cooldown with no game connection open, then
+                            # retries with a fresh single connection.
                             ensure_minecraft_session_join(account, server_hash, cooldown=0, retries=0)
                         except urllib.error.HTTPError as exc:
                             try:
                                 detail = exc.read().decode("utf-8", errors="replace")[:180]
                             except Exception:
                                 detail = ""
-                            if exc.code in (429, 503):
+                            if exc.code in (403, 429):
                                 return None, append_mod_warning(
                                     f"Mojang sessionserver rate limited join (HTTP {exc.code})",
                                     mod_warning), "done"
@@ -6001,7 +6082,7 @@ def whitelist_login_rate_limited(message):
     low = (message or "").lower()
     if "mojang" in low and ("rate limit" in low or "rate-limit" in low):
         return True
-    return bool(re.search(r"mojang join failed: http (429|503)", low))
+    return bool(re.search(r"mojang join failed: http (403|429)", low))
 
 
 def _probe_whitelist_entry(entry, account, proxy=None):
@@ -6353,7 +6434,7 @@ def run_whitelist_verifier_async(entries, account, callback, progress_cb=None, w
     without Mojang auth, so they run fully parallel with no throttle. Only
     online-mode servers take the Mojang path, which reserves a slot with the
     10-second per-account and 5-second global Mojang throttles. A Mojang
-    429/503 rate limit is retried with a different stored account; if the
+    403/429 rate limit is retried with a different stored account; if the
     only account is rate-limited, or a second account is also rate-limited,
     the server keeps its previous verdict.
 
@@ -6410,9 +6491,9 @@ def run_whitelist_verifier_async(entries, account, callback, progress_cb=None, w
     threading.Thread(target=run, daemon=True).start()
 
 def _is_token_auth_failure(message):
-    """True when a whitelist probe failed because the account token was rejected
-    by Mojang (HTTP 401/403) and could not be refreshed — i.e. the token is bad
-    and should be excluded from the rest of the scan."""
+    """True when a whitelist probe failed because the account token was
+    rejected by Mojang and could not be refreshed — i.e. the token is bad and
+    should be excluded from the rest of the scan."""
     low = (message or "").lower()
     if "auth/session failed" in low:
         return True
@@ -6420,7 +6501,7 @@ def _is_token_auth_failure(message):
         return True
     if "invalid session" in low or "unverified_username" in low:
         return True
-    return bool(re.search(r"mojang join failed: http (401|403)", low))
+    return bool(re.search(r"mojang join failed: http 401", low))
 
 def run_bulk_whitelist_verifier_async(entries, accounts, proxies, callback, progress_cb=None, workers=None):
     """

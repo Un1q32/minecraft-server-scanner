@@ -735,14 +735,16 @@ the timers run concurrently, so two accounts give one online login every
 starting because the server's mode is unknown until the handshake. A
 cracked result starts no new timers, so the next check can start
 immediately.
-Mojang sessionserver rate limits (HTTP 429/503) are detected automatically:
-the probe retries the same server with another stored account, and the
-rate-limited account is not used again for 60 seconds. If the next login
-after that wait is rate-limited again, the account is parked for 5 minutes.
-If every stored account is cooling down, the recheck sleeps until one is
-available again instead of skipping or failing the remaining servers. If
-only one account exists, or a second account is also rate-limited, that
-server keeps its previous whitelist verdict instead of being marked unknown.
+Mojang sessionserver rate limits (HTTP 403 with a rate-limit body/header,
+or 429) are detected automatically: the probe retries the same server with
+another stored account, and the rate-limited account is not used again for
+60 seconds. A bare 403 is retried once after a token refresh and then
+treated as throttling if it persists. If the next login after that wait is
+rate-limited again, the account is parked for 5 minutes. If every stored
+account is cooling down, the recheck sleeps until one is available again
+instead of skipping or failing the remaining servers. If only one account
+exists, or a second account is also rate-limited, that server keeps its
+previous whitelist verdict instead of being marked unknown.
 
 ## Web DB viewer (`webui`)
 
