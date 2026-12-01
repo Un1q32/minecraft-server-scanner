@@ -244,19 +244,25 @@ CRACKED_VERIFY_WORKERS = 50
 MC_ACCOUNTS_FILE = "mc_accounts.json"
 
 
-def _default_prism_accounts_path():
+def _default_prism_accounts_paths():
     if os.name == "nt":
         base = os.environ.get("APPDATA", "")
-        return os.path.join(base, "PrismLauncher", "accounts.json") if base else \
-            "PrismLauncher/accounts.json"
+        if base:
+            return [os.path.join(base, "PrismLauncher", "accounts.json")]
+        return ["PrismLauncher/accounts.json"]
     if sys.platform == "darwin":
-        return os.path.expanduser(
-            "~/Library/Application Support/PrismLauncher/accounts.json")
+        return [os.path.expanduser(
+            "~/Library/Application Support/PrismLauncher/accounts.json")]
     base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
-    return os.path.join(base, "PrismLauncher", "accounts.json")
+    native = os.path.join(base, "PrismLauncher", "accounts.json")
+    flatpak = os.path.expanduser(
+        "~/.var/app/org.prismlauncher.PrismLauncher/data/"
+        "PrismLauncher/accounts.json")
+    return [native, flatpak]
 
 
-PRISM_ACCOUNTS_PATH = _default_prism_accounts_path()
+PRISM_ACCOUNTS_PATHS = _default_prism_accounts_paths()
+PRISM_ACCOUNTS_PATH = PRISM_ACCOUNTS_PATHS[0]
 PROXIES_FILE = "proxies.json"
 PROXY_TEST_HOST = "api.minecraftservices.com"
 PROXY_TEST_PORT = 443
@@ -9464,7 +9470,8 @@ class AccountTab(QtBaseMixin, QWidget):
         return keys
 
     def import_prism(self):
-        path = PRISM_ACCOUNTS_PATH
+        path = next((p for p in PRISM_ACCOUNTS_PATHS if os.path.exists(p)),
+                    PRISM_ACCOUNTS_PATH)
         if not os.path.exists(path):
             picked = q_ask_open(
                 self,

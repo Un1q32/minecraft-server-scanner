@@ -11,7 +11,8 @@ separated -- e.g. "1.0.0.0/8, AS13335, mc.example.com".
   mcscan.py --vacuum-db             compact the local servers.db
   mcscan.py --dedupe                merge same-host duplicate ports + compact
   mcscan.py --init-db URL TOKEN     save shared-DB creds to netdb.json
-  mcscan.py --import-prism [PATH]   import Prism Launcher accounts.json
+  mcscan.py --import-prism [PATH[,PATH...]]
+                                    import Prism Launcher accounts.json
   mcscan.py --recheck-whitelist IP:PORT ...
                                     probe whitelist status for those servers
   mcscan.py --recheck-cracked IP:PORT ...
@@ -224,36 +225,60 @@ def cmd_dedupe():
     return 0
 
 
-def cmd_import_prism(path=None):
-    """Import Prism Launcher accounts.json into mc_accounts.json."""
-    path = os.path.expanduser(path or scanner.PRISM_ACCOUNTS_PATH)
-    if not os.path.isfile(path):
-        print(f"error: Prism accounts file not found: {path}", flush=True)
-        print("pass the path explicitly: "
-              "mcscan.py --import-prism /path/to/accounts.json", flush=True)
+def cmd_import_prism(paths=None):
+    """Import one or more Prism Launcher accounts.json files."""
+    if paths is None or paths == "":
+        candidates = list(scanner.PRISM_ACCOUNTS_PATHS)
+    elif isinstance(paths, (list, tuple)):
+        candidates = list(paths)
+    else:
+        candidates = str(paths).split(",")
+    checked = []
+    for raw in candidates:
+        path = os.path.expandvars(os.path.expanduser(str(raw).strip()))
+        if path and path not in checked:
+            checked.append(path)
+    existing = [p for p in checked if os.path.isfile(p)]
+    for path in checked:
+        if path not in existing:
+            print(f"warning: Prism accounts file not found: {path}",
+                  flush=True)
+    if not existing:
+        print("error: no Prism accounts.json found; pass one or more paths "
+              "separated by commas", flush=True)
         return 2
-    try:
-        imported, skipped, saved = scanner.import_prism_accounts(path)
-    except Exception as exc:
-        print(f"error: could not import {path}: {exc}", flush=True)
-        return 1
+
+    imported_all = []
+    skipped_all = []
+    failed = False
+    for path in existing:
+        try:
+            imported, skipped, saved = scanner.import_prism_accounts(path)
+        except Exception as exc:
+            print(f"error: could not import {path}: {exc}", flush=True)
+            failed = True
+            continue
+        imported_all.extend(imported)
+        skipped_all.extend((f"{os.path.basename(path)}: {label}", reason)
+                           for label, reason in skipped)
+        names = ", ".join(a.get("name", "?") for a in imported[:5])
+        print(f"  {path}: imported {len(imported)} account(s)"
+              + (f": {names}" if names else ""), flush=True)
+        if not saved:
+            print(f"error: {scanner._mc_save_error('save the imported accounts')}",
+                  flush=True)
+            failed = True
     try:
         total = len(scanner._load_mc_accounts().get("accounts", []))
     except Exception:
         total = 0
-    names = ", ".join(a.get("name", "?") for a in imported[:5])
-    print(f"imported {len(imported)} Prism account(s)"
-          + (f": {names}" if names else "")
-          + f"; stored total: {total}.", flush=True)
-    for label, reason in skipped[:20]:
+    print(f"imported {len(imported_all)} Prism account(s) from "
+          f"{len(existing)} file(s); stored total: {total}.", flush=True)
+    for label, reason in skipped_all[:20]:
         print(f"  skipped {label}: {reason}", flush=True)
-    if len(skipped) > 20:
-        print(f"  ...and {len(skipped) - 20} more skipped", flush=True)
-    if not saved:
-        print(f"error: {scanner._mc_save_error('save the imported accounts')}",
-              flush=True)
-        return 1
-    return 0
+    if len(skipped_all) > 20:
+        print(f"  ...and {len(skipped_all) - 20} more skipped", flush=True)
+    return 1 if failed else 0
 
 
 def cmd_sync(upload_only=False):
@@ -1025,10 +1050,11 @@ def main(argv=None):
         "--init-db", nargs=2, metavar=("URL", "TOKEN"), default=None,
         help="save shared-DB URL and token to netdb.json")
     parser.add_argument(
-        "--import-prism", nargs="?", const=scanner.PRISM_ACCOUNTS_PATH,
+        "--import-prism", nargs="?", const="",
         default=None, metavar="ACCOUNTS_JSON",
-        help="import Prism Launcher accounts.json into mc_accounts.json "
-             "(default path: %s)" % scanner.PRISM_ACCOUNTS_PATH)
+        help="import Prism Launcher accounts.json into mc_accounts.json; "
+             "accepts one or more comma-separated paths. With no value, "
+             "tries: %s" % ", ".join(scanner.PRISM_ACCOUNTS_PATHS))
     parser.add_argument(
         "--sync", action="store_true",
         help="sync the shared DB using creds in netdb.json")
