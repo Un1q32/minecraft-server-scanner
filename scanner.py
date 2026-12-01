@@ -1543,15 +1543,21 @@ def _total_memory_bytes():
 
 
 _TOTAL_MEMORY = _total_memory_bytes()
-NETDB_LOW_MEMORY = (
-    str(os.environ.get("MC_SYNC_LOW_MEMORY", "")).strip().lower()
-    in ("1", "true", "yes")
-) or (0 < _TOTAL_MEMORY < 2 * 1024 ** 3)
+_mem_mode = str(os.environ.get("MC_SYNC_LOW_MEMORY", "")).strip().lower()
+if _mem_mode in ("1", "true", "yes"):
+    NETDB_LOW_MEMORY = True
+elif _mem_mode in ("0", "false", "no"):
+    # Explicit opt-out for a Pi 4/5 with enough RAM for the larger pages.
+    NETDB_LOW_MEMORY = False
+else:
+    # Only true low-RAM devices (Pi 3/Zero) need the small batches.  A 2 GB
+    # Pi 4 can use the normal pages and sync several times faster.
+    NETDB_LOW_MEMORY = 0 < _TOTAL_MEMORY < 1024 ** 3
 NETDB_CONFIG_FILE = "netdb.json"
 NETDB_TIMEOUT = 30
 NETDB_SERVER_COMPRESSED_REQUESTS = False
 # One response/page is held in memory as JSON.  Keep it much smaller on
-# low-RAM nodes (Raspberry Pi 3 etc.) so the process is not OOM-killed.
+# very low-RAM nodes (Raspberry Pi 3/Zero) so the process is not OOM-killed.
 NETDB_MAX_UPLOAD = 2000 if NETDB_LOW_MEMORY else 20000
 NETDB_MAX_HISTORY_UPLOAD = 5000 if NETDB_LOW_MEMORY else 50000
 NETDB_MAX_PLAYER_UPLOAD = 10000 if NETDB_LOW_MEMORY else 100000

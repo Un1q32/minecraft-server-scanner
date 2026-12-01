@@ -997,10 +997,12 @@ def _sync_now(url, token):
     if not url or not token:
         return False
     try:
-        # Continuous nodes need the shared sighting history too: last_seen
-        # is derived from it, and without it rescan tiers think servers are
-        # overdue when another node has already refreshed them.
-        summary = scanner.netdb_sync_once(url, token)
+        # Continuous nodes publish their findings and need the server rows
+        # for last_seen, but they do not need to pull the whole shared
+        # per-sighting history or every note every few minutes.  The server
+        # row payload already carries the first/last endpoints for rescan.
+        summary = scanner.netdb_sync_once(
+            url, token, history_download=False, notes_download=False)
     except Exception as exc:
         print(f"  sync failed: {exc}")
         return False

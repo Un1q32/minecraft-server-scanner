@@ -223,7 +223,7 @@ def cmd_dedupe():
     return 0
 
 
-def cmd_sync():
+def cmd_sync(upload_only=False):
     """Sync the shared DB using netdb.json. Returns exit code."""
     url, token = _sync_creds()
     if not url or not token:
@@ -236,9 +236,13 @@ def cmd_sync():
         rc = cmd_download_db(include_notes=False)
         if rc:
             return rc
-    print(f"syncing shared DB at {url} ...")
+    print(f"syncing shared DB at {url}"
+          f"{' (upload-only)' if upload_only else ''} ...")
     try:
-        summary = scanner.netdb_sync_once(url, token, verbose=True)
+        summary = scanner.netdb_sync_once(
+            url, token, verbose=True,
+            history_download=not upload_only,
+            notes_download=not upload_only)
     except Exception as exc:
         print(f"sync failed: {exc}")
         return 1
@@ -989,6 +993,10 @@ def main(argv=None):
         "--sync", action="store_true",
         help="sync the shared DB using creds in netdb.json")
     parser.add_argument(
+        "--sync-upload-only", action="store_true",
+        help="with --sync: publish local changes but do not download shared "
+             "sighting history or notes (much faster; server rows still sync)")
+    parser.add_argument(
         "--download-db", action="store_true",
         help="replace the local servers.db and notes.db with the full latest "
              "shared DBs and update netdb.json's seq watermarks")
@@ -1147,7 +1155,7 @@ def main(argv=None):
         if args.prune_activity:
             rc = cmd_prune_activity() or rc
         if args.sync:
-            rc = cmd_sync() or rc
+            rc = cmd_sync(args.sync_upload_only) or rc
         if args.recheck_whitelist is not None:
             rc = cmd_recheck_whitelist(args.recheck_whitelist) or rc
         if args.set_whitelist is not None:
