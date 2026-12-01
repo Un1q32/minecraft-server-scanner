@@ -151,46 +151,163 @@ function yieldToPaint() {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-async function fetchBytesWithProgress(url, label) {
-  const response = await fetch(url, { cache: "no-store" });
-  if (!response.ok) {
-    return { response, bytes: null };
+const ZSTD_MAGIC = Uint8Array.of(0x28, 0xb5, 0x2f, 0xfd);
+const SQLITE_MAGIC = Uint8Array.of(
+  0x53, 0x51, 0x4c, 0x69, 0x74, 0x65, 0x20, 0x66,
+  0x6f, 0x72, 0x6d, 0x61, 0x74, 0x20, 0x33, 0x00);
+
+function startsWithBytes(bytes, prefix) {
+  if (!bytes || bytes.length < prefix.length) {
+    return false;
   }
-  const lengthHeader = response.headers.get("Content-Length");
-  const total = lengthHeader ? Number(lengthHeader) : 0;
-  showDownloadProgress(label, 0, total);
-  if (!response.body || typeof response.body.getReader !== "function") {
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    showDownloadProgress(label, bytes.byteLength, total || bytes.byteLength);
-    return { response, bytes };
+  for (let i = 0; i < prefix.length; i += 1) {
+    if (bytes[i] !== prefix[i]) {
+      return false;
+    }
   }
-  const reader = response.body.getReader();
+  return true;
+}
+
+async function readPrefix(reader, minimum, noteBytes) {
   const chunks = [];
-  let loaded = 0;
-  let lastPaint = 0;
-  while (true) {
+  let size = 0;
+  while (size < minimum) {
     const { done, value } = await reader.read();
     if (done) {
       break;
     }
-    if (value) {
+    if (value && value.length) {
       chunks.push(value);
-      loaded += value.length;
-      const now = performance.now();
-      if (now - lastPaint >= 100 || (total > 0 && loaded >= total)) {
-        showDownloadProgress(label, loaded, total);
-        lastPaint = now;
-      }
+      size += value.length;
+      noteBytes(value.length);
     }
   }
-  showDownloadProgress(label, loaded, total || loaded);
-  const bytes = new Uint8Array(loaded);
+  if (chunks.length === 1) {
+    return chunks[0];
+  }
+  const out = new Uint8Array(size);
   let offset = 0;
   for (const chunk of chunks) {
-    bytes.set(chunk, offset);
+    out.set(chunk, offset);
     offset += chunk.length;
   }
-  return { response, bytes };
+  return out;
+}
+
+async function streamResponseToFile(response, path, label, options = {}) {
+  const decompress = Boolean(options.decompress);
+  const sniff = Boolean(options.sniff);
+  const lengthHeader = response.headers.get("Content-Length");
+  let total = lengthHeader ? Number(lengthHeader) : 0;
+  let loaded = 0;
+  let lastPaint = 0;
+  const noteBytes = (count) => {
+    loaded += count;
+    const now = performance.now();
+    if (now - lastPaint >= 100 || (total > 0 && loaded >= total)) {
+      showDownloadProgress(label, loaded, total);
+      lastPaint = now;
+    }
+  };
+  showDownloadProgress(label, 0, total);
+  const reader = response.body && typeof response.body.getReader === "function"
+    ? response.body.getReader()
+    : null;
+  let fd = null;
+  const write = (chunk) => {
+    if (fd !== null && chunk && chunk.length) {
+      core.FS.write(fd, chunk, 0, chunk.length);
+    }
+  };
+  let decompressor = null;
+  try {
+    try {
+      core.FS.unlink(path);
+    } catch (error) {
+      // No previous copy.
+    }
+    fd = core.FS.open(path, "w");
+    let mode = decompress ? "zstd" : "raw";
+    let first = null;
+    if (sniff) {
+      if (reader) {
+        first = await readPrefix(reader, 16, noteBytes);
+      } else {
+        first = new Uint8Array(await response.arrayBuffer());
+        noteBytes(first.length);
+      }
+      if (startsWithBytes(first, ZSTD_MAGIC)) {
+        mode = "zstd";
+      } else if (startsWithBytes(first, SQLITE_MAGIC)) {
+        // The server (or browser) already decoded the payload.
+        mode = "raw";
+      } else {
+        throw new Error("response is not zstd or SQLite data");
+      }
+    }
+    if (mode === "raw" && response.headers.get("Content-Encoding")) {
+      // The browser already decoded the body, so Content-Length describes
+      // the compressed wire size, not the bytes we are writing.
+      total = 0;
+    }
+    if (mode === "zstd") {
+      if (typeof fzstd === "undefined" || !fzstd.Decompress) {
+        throw new Error("no zstd decompressor available");
+      }
+      decompressor = new fzstd.Decompress((chunk) => write(chunk));
+    }
+    if (first) {
+      if (mode === "zstd") {
+        decompressor.push(first);
+      } else {
+        write(first);
+      }
+    }
+    if (reader) {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        if (value && value.length) {
+          noteBytes(value.length);
+          if (mode === "zstd") {
+            decompressor.push(value);
+          } else {
+            write(value);
+          }
+        }
+      }
+    } else if (!first) {
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      noteBytes(bytes.length);
+      if (mode === "zstd") {
+        decompressor.push(bytes);
+      } else {
+        write(bytes);
+      }
+    }
+    if (decompressor) {
+      decompressor.push(new Uint8Array(0), true);
+    }
+    showDownloadProgress(label, loaded, total || loaded);
+    core.FS.close(fd);
+    fd = null;
+  } catch (error) {
+    if (fd !== null) {
+      try {
+        core.FS.close(fd);
+      } catch (closeError) {
+        // Already closed.
+      }
+    }
+    try {
+      core.FS.unlink(path);
+    } catch (unlinkError) {
+      // Nothing to clean up.
+    }
+    throw error;
+  }
 }
 
 function loadScript(path) {
@@ -1268,40 +1385,18 @@ copyBtn.addEventListener("click", copyIps);
 
 // ----------------------------------------------------------------- database
 
-async function decompressZstd(bytes) {
-  // Prefer the browser's native (C/C++) zstd decoder. It is much faster
-  // than any JS implementation; fzstd is only the compatibility fallback.
-  if (typeof DecompressionStream === "function") {
-    try {
-      const stream = new Blob([bytes]).stream().pipeThrough(
-        new DecompressionStream("zstd"));
-      return new Uint8Array(await new Response(stream).arrayBuffer());
-    } catch (error) {
-      // Older browsers do not implement the zstd decompressor.
-    }
-  }
-  if (typeof fzstd !== "undefined" && fzstd.decompress) {
-    return fzstd.decompress(bytes);
-  }
-  throw new Error("no zstd decompressor available");
-}
-
 async function loadDatabase() {
   hideProgress();
   let compressed = false;
+  let compressedError = null;
   try {
     setStatus("Loading compressed database…");
-    const { response: zst, bytes: packed } = await fetchBytesWithProgress(
-      assetUrl(`servers.db.zst?ts=${Date.now()}`),
-      "Downloading compressed database");
-    if (zst.ok && packed && (typeof DecompressionStream === "function"
-        || (typeof fzstd !== "undefined" && fzstd.decompress))) {
-      showIndeterminateProgress("Decompressing database");
-      await yieldToPaint();
-      const bytes = await decompressZstd(packed);
-      showIndeterminateProgress("Preparing database");
-      await yieldToPaint();
-      core.FS.writeFile("/servers.db", bytes);
+    const zst = await fetch(assetUrl(`servers.db.zst?ts=${Date.now()}`),
+                            { cache: "no-store" });
+    if (zst.ok) {
+      await streamResponseToFile(
+        zst, "/servers.db", "Downloading compressed database",
+        { decompress: true, sniff: true });
       try {
         core.FS.unlink("/servers.db-wal");
       } catch (error) {
@@ -1310,34 +1405,42 @@ async function loadDatabase() {
       compressed = true;
     }
   } catch (error) {
-    // A corrupt/missing .zst must not break the viewer; use the raw files.
+    compressedError = error;
+    // A corrupt/undecodable .zst must not break the viewer; use raw files.
     if (typeof console !== "undefined") {
-      console.warn("compressed database unavailable:", error);
+      console.warn("compressed database unavailable; using raw DB:", error);
     }
   }
   if (!compressed) {
-    setStatus("Loading database…");
-    const { response, bytes } = await fetchBytesWithProgress(
-      assetUrl(`servers.db?ts=${Date.now()}`),
-      "Downloading database");
+    setStatus(compressedError
+      ? "Compressed database failed; loading full database…"
+      : "Loading database…");
+    const response = await fetch(assetUrl(`servers.db?ts=${Date.now()}`),
+                                 { cache: "no-store" });
     if (!response.ok) {
       const detail = (await response.text().catch(() => "")).trim();
       throw new Error(`HTTP ${response.status} loading servers.db${detail ? `: ${detail}` : ""}`);
     }
-    if (!bytes) {
-      throw new Error("empty database response");
-    }
-    showIndeterminateProgress("Preparing database");
-    await yieldToPaint();
-    core.FS.writeFile("/servers.db", bytes);
+    await streamResponseToFile(response, "/servers.db", "Downloading database");
 
     // WAL mode keeps recent commits in servers.db-wal until a checkpoint.
     // Serve that existing file too; it is not a snapshot, just the live sidecar.
-    const { response: wal, bytes: walBytes } = await fetchBytesWithProgress(
-      assetUrl(`servers.db-wal?ts=${Date.now()}`),
-      "Downloading database WAL");
-    if (wal.ok && walBytes) {
-      core.FS.writeFile("/servers.db-wal", walBytes);
+    const wal = await fetch(assetUrl(`servers.db-wal?ts=${Date.now()}`),
+                            { cache: "no-store" });
+    if (wal.ok) {
+      try {
+        await streamResponseToFile(
+          wal, "/servers.db-wal", "Downloading database WAL");
+      } catch (error) {
+        if (typeof console !== "undefined") {
+          console.warn("database WAL unavailable:", error);
+        }
+        try {
+          core.FS.unlink("/servers.db-wal");
+        } catch (unlinkError) {
+          // Nothing to clean up.
+        }
+      }
     } else {
       try {
         core.FS.unlink("/servers.db-wal");

@@ -682,8 +682,11 @@ query and sort. It never starts a scan or a sync.
 The viewer first tries `servers.db.zst` and falls back to `servers.db` plus
 `servers.db-wal`. A compressed snapshot avoids serving the live WAL and
 typically transfers about a third as many bytes. The toolbar shows a
-download progress bar with bytes and percentage, then an indeterminate bar
-while the downloaded snapshot is decompressed and prepared.
+download progress bar with bytes and percentage while the snapshot is
+downloaded and decompressed in one streaming pass, then an indeterminate
+bar while the database is opened. The bundled fzstd decoder includes the
+large-frame overflow fix, so frames whose compressed size exceeds 256 MiB
+no longer fail and force a second, uncompressed download.
 
 `dbserver.py` maintains that file automatically by default: it writes
 `<db>.zst` next to the database. Writes only signal a background worker; it
@@ -730,10 +733,10 @@ advertises zstd and the cached file matches the current DB/WAL state,
 has no zstd decoder, or the snapshot is stale/missing, it falls back to the
 existing on-demand `VACUUM INTO` download (gzip or plain).
 
-Browsers with `DecompressionStream("zstd")` use the native (C/C++) decoder.
-Older browsers fall back to the bundled `fzstd.js`; that is pure JS and
-slower, but on the test file it still expanded 47 MB to 109 MB in roughly
-0.4 seconds.
+The web viewer uses the bundled `fzstd.js` streaming decoder, including the
+large-frame overflow fix, and writes decompressed chunks straight into the
+WASM filesystem. Browser `DecompressionStream("zstd")` support is still too
+limited/disabled by default to rely on.
 
 Serve the file with the `location = /servers.db.zst` block in
 `webui/nginx.conf.example`. Do not add `Content-Encoding: zstd`: the
