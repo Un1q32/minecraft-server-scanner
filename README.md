@@ -487,7 +487,8 @@ it probes one server every `--whitelist-interval` seconds (default 5) to
 stay well under Mojang's rate limits. The shared DB is synced every
 `--sync-every` seconds (default 300), so verdicts from other nodes are
 downloaded and this node's new verdicts are published. It needs at least
-one usable account in `mc_accounts.json`.
+one usable account in `mc_accounts.json`, plus `cryptography` (or
+`pycryptodome` as the fallback) for authenticated login probes.
 
 The account rotation and 60-second rate-limit cooldown from
 `--recheck-whitelist` apply here too; a second consecutive rate limit after

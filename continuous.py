@@ -1060,6 +1060,10 @@ def run_whitelist_loop(*, interval=DEFAULT_WHITELIST_INTERVAL,
     except Exception:
         max_checks = 0
     stop_event = stop_event or threading.Event()
+    if not scanner._CRYPTO_AVAILABLE:
+        log("error: --whitelist-loop needs the cryptography package, or "
+            "pycryptodome as a fallback, for authenticated whitelist probes")
+        return 2
     if not scanner.get_all_mc_accounts():
         log("error: --whitelist-loop needs at least one usable Minecraft "
             "account in mc_accounts.json")
