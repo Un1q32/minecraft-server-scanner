@@ -1115,7 +1115,8 @@ def main(argv=None):
     parser.add_argument(
         "--recheck-cracked", nargs="+", metavar="IP:PORT", default=None,
         help="probe cracked/online mode using the minimal login handshake "
-             "and update the local DB")
+             "as offline name 'karkat' (no Mojang auth) and update the "
+             "local DB")
     parser.add_argument(
         "--set-cracked", nargs=2, metavar=("IP:PORT", "LABEL"), default=None,
         help="store a cracked verdict observed from a real client join "

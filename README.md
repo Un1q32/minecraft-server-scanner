@@ -327,8 +327,9 @@ an immediate exit. The GUI behaves the same (closing the window also
 stops in-flight scans).
 
 `--recheck-cracked` uses the smallest handshake that yields a definitive
-answer: Handshake → Login Start with an offline name → read the login
-response. An Encryption Request proves online mode (`No`), and Login
+answer: Handshake → Login Start as the offline name `karkat` → read the
+login response. No account or Mojang auth is involved. An Encryption
+Request proves online mode (`No`), and Login
 Success without encryption proves cracked/offline mode (`Yes`). A whitelist,
 plugin, throttle, or version kick before encryption is inconclusive
 (`Unknown`) and leaves the stored verdict untouched; timeouts are also
@@ -713,9 +714,14 @@ follows the same rule: the dialog appears only for a job still running after
 the active sort when it ends (e.g. a freshly checked whitelist row moves into
 place). The same row selection feeds
 **Copy IP(s)**, which puts the selected `IP:PORT` values on the clipboard,
-one per line. Offline-mode servers are
-answered without an account; online-mode probes rotate the accounts stored
-in `mc_accounts.json`, exactly like the GUI's Check Whitelist button.
+one per line. Whitelist probes log in with the selected account's username
+on a single connection. Cracked servers accept that login directly, so they
+never contact Mojang; online-mode servers answer with an Encryption Request
+and the Mojang join runs on the same connection. This does not depend on
+the stored cracked verdict, and the handshake corrects that stored state
+when it disagrees: an offline accept records cracked, while an Encryption
+Request records online-mode. A UUID-less imported account resolves its
+profile and reconnects once before authenticating.
 Mojang sessionserver rate limits (HTTP 429/503) are detected automatically:
 the probe retries the same server with another stored account, and the
 rate-limited account is not used again for 60 seconds. If the next login

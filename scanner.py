@@ -5340,20 +5340,22 @@ def pick_username(sample_names):
         return random.choice(valid)
     return "Notch"
 
-def login_probe(host, port=25565, protocol=None, username=None):
+def login_probe(host, port=25565, protocol=None, username=OFFLINE_PROBE_NAME):
     """Minimal mode probe: handshake + Login Start, then first server packet.
 
     With a known protocol this avoids the status ping entirely.  The first
     Encryption Request proves online mode; Login Success without encryption
     proves offline/cracked.  A kick before encryption is inconclusive.
+    Cracked probes always use the offline name ``karkat``; no Mojang auth is
+    involved regardless of stored accounts.
     """
     sample_names = []
     sample_offline_hint = None
     if protocol is None:
         protocol, sample_names, sample_offline_hint = get_server_status_info(host, port)
     protocol = sanitize_protocol(protocol, DEFAULT_STATUS_PROTOCOL)
-    if username is None:
-        username = pick_username(sample_names)
+    if not username:
+        username = OFFLINE_PROBE_NAME
     sock = None
     saw_encryption_request = False
     compression_threshold = -1
@@ -5470,8 +5472,9 @@ def login_probe(host, port=25565, protocol=None, username=None):
 def is_cracked_server(host, port=25565):
     """
     Returns (result, message) where result is True/False/None (cracked/online/unknown).
+    Uses the offline name karkat; no account or Mojang auth is needed.
     """
-    return login_probe(host, port)
+    return login_probe(host, port, username=OFFLINE_PROBE_NAME)
 
 def query_unknown_cracked(limit=None, randomize=False):
     """Online servers whose cracked state is still unknown."""
@@ -5668,25 +5671,25 @@ def _compute_mod_warning(status_data, version_hint):
     return ""
 
 
-def whitelist_login_probe(host, port=25565, account=None, protocol=None, proxy=None, version_hint=""):
-    """Whitelist check using exactly ONE login connection to the server.
+def whitelist_login_probe(host, port=25565, account=None, protocol=None, proxy=None, version_hint="", details=None):
+    """Whitelist check using a single login connection when possible.
 
     Paper and similar servers kick rapid reconnects ("Connection throttled"),
-    so this probe deliberately opens a single game connection per attempt:
+    so this probe deliberately avoids extra game connections:
       - The protocol comes from the scan entry (or a remembered earlier ping).
         A status ping — a different, non-throttled connection type — is only
         used when the protocol is unknown, and once more to recover from a
         version-mismatch disconnect (stale protocol).
-      - One Login Start is sent: account credentials when the account has a
-        UUID (offline servers simply accept it — no Mojang involved),
-        otherwise a random offline name.
-      - Encryption Request means online-mode: the Mojang session join runs on
-        this same connection (still spaced per account by WHITELIST_PROBE_DELAY
-        and fails fast on a Mojang 429/503 so the verifier can retry with a
-        different account, never holding the game connection open).
+      - One Login Start is sent with the selected account's username. Cracked
+        servers accept it directly (no Mojang involved); online-mode servers
+        answer with an Encryption Request and the Mojang session join runs on
+        the same connection. A UUID-less imported account resolves its
+        profile and reconnects once before that auth.
       - Anything else is answered without ever contacting Mojang.
     NeoForge/Forge warnings come from the version hint, login plugin channels
     and disconnect text (plus status data when a status ping was needed).
+    ``details``, when given, receives ``online_mode=True`` as soon as an
+    Encryption Request proves the server requires auth.
     Returns (result, message) with result True/False/None.
     """
     ip_port = f"{host}:{port}"
@@ -5726,15 +5729,17 @@ def whitelist_login_probe(host, port=25565, account=None, protocol=None, proxy=N
         rate-limit message so the verifier can retry another account.
         """
         use_auth_start = bool(account is not None and account.get("uuid"))
-        # A second connection is only ever opened for UUID-less imports
+        # A second connection is only opened for UUID-less imports
         # (USERNAME:TOKEN never probed) that turn out to be online-mode:
-        # resolve the profile, then reconnect once with a proper Login Start.
+        # resolve the profile, then reconnect once with a proper
+        # authenticated Login Start.
         for _conn_index in range(2):
             if use_auth_start:
                 login_start = build_authenticated_login_start(account, current_protocol)
                 login_name = (account.get("name") or "Player")[:16] or "Player"
             else:
-                login_name = OFFLINE_PROBE_NAME
+                login_name = ((account or {}).get("name")
+                              or OFFLINE_PROBE_NAME)[:16] or OFFLINE_PROBE_NAME
                 login_start = build_login_start(login_name, current_protocol)
             sock = None
             compression_threshold = -1
@@ -5778,6 +5783,8 @@ def whitelist_login_probe(host, port=25565, account=None, protocol=None, proxy=N
 
                     if packet_id == 0x01 and not encrypted:
                         saw_encryption = True
+                        if details is not None:
+                            details["online_mode"] = True
                         server_id, pos = read_mc_string_from_bytes(buf, pos)
                         public_key_bytes, pos = read_mc_byte_array_from_bytes(buf, pos)
                         verify_token, pos = read_mc_byte_array_from_bytes(buf, pos)
@@ -5790,6 +5797,10 @@ def whitelist_login_probe(host, port=25565, account=None, protocol=None, proxy=N
                             account.clear()
                             account.update(resolved)
                             upsert_mc_accounts([account])
+                        if not use_auth_start:
+                            # A UUID-less import reached an encryption
+                            # request; reconnect once with the resolved
+                            # profile.
                             use_auth_start = True
                             reconnect_needed = True
                             _throttle_online_whitelist_probe(account)
@@ -5984,21 +5995,33 @@ def _probe_whitelist_entry(entry, account, proxy=None):
         return None, str(exc)
     protocol = sanitize_protocol(entry.get("protocol"))
     version_hint = entry.get("version", "") or ""
-    result, message = whitelist_login_probe(host, port, account=account, protocol=protocol, proxy=proxy, version_hint=version_hint)
-    if whitelist_login_transient(message):
-        # A startup/reconnect/maintenance kick is inconclusive; clear any
-        # previous cracked label instead of guessing in either direction.
+    stored_mode = None
+    try:
+        stored_mode = stored_cracked_verdict(ip)
+    except Exception:
+        stored_mode = None
+    details = {}
+    result, message = whitelist_login_probe(
+        host, port, account=account, protocol=protocol, proxy=proxy,
+        version_hint=version_hint, details=details)
+    # The login handshake is authoritative about the server's mode; stored
+    # cracked state can be stale, so correct it in either direction.
+    online_mode = bool(details.get("online_mode"))
+    offline_accepted = whitelist_login_showed_offline(message)
+    if online_mode:
         try:
-            unset_server_cracked(ip)
+            if stored_mode is not False:
+                update_server_cracked(
+                    ip, "No",
+                    "ONLINE-MODE (Encryption Request during whitelist check)")
         except Exception:
             pass
         try:
             if isinstance(entry, dict):
-                entry["cracked_unset"] = True
+                entry["online_mode"] = True
         except Exception:
             pass
-        return result, message
-    if whitelist_login_showed_offline(message):
+    elif offline_accepted:
         # The server let an offline login through: by definition cracked,
         # even when the status-ping heuristic said otherwise.  Record it in
         # servers.db and flag the entry so result tables refresh the live row.
@@ -6009,6 +6032,18 @@ def _probe_whitelist_entry(entry, account, proxy=None):
         try:
             if isinstance(entry, dict):
                 entry["offline_accepted"] = True
+        except Exception:
+            pass
+    elif whitelist_login_transient(message):
+        # A startup/reconnect/maintenance kick is inconclusive; clear any
+        # previous cracked label instead of guessing in either direction.
+        try:
+            unset_server_cracked(ip)
+        except Exception:
+            pass
+        try:
+            if isinstance(entry, dict):
+                entry["cracked_unset"] = True
         except Exception:
             pass
     return result, message
@@ -6295,7 +6330,7 @@ def probe_whitelist_entry_with_accounts(entry, account=None, stop_event=None):
 def run_whitelist_verifier_async(entries, account, callback, progress_cb=None, workers=None):
     """Whitelist probes: cracked answers fast, online-mode keeps its delay.
 
-    Cracked (offline-mode) servers are answered by the offline-first probe
+    Cracked (offline-mode) servers accept the account-style Login Start
     without Mojang auth, so they run fully parallel with no throttle. Only
     online-mode servers take the Mojang path, which is still spaced by
     WHITELIST_PROBE_DELAY. A Mojang 429/503 rate limit is retried with a
