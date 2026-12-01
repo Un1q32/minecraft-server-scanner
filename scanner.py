@@ -2073,6 +2073,7 @@ def netdb_merge_remote(servers, upload_watermark=None):
                     r_times = 1
                 r_online = int(raw.get("players_online", 0) or 0)
                 r_maximum = int(raw.get("max_players", 0) or 0)
+                has_remote_now = "players_now" in raw
                 r_now = _decode_player_list(raw.get("players_now"))
                 r_ever = _decode_player_list(raw.get("players_ever"))
                 cur = con.execute("SELECT motd, players_online, max_players, version,"
@@ -2173,11 +2174,14 @@ def netdb_merge_remote(servers, upload_watermark=None):
                 # successful timestamp is older than the local one.
                 if online_state == 0:
                     online = 0
-                # Player lists: current roster follows the newer sighting; the
-                # ever-seen list is the union of both sides (capped).
-                now_names = ([] if online_state == 0 else
-                             (r_now if remote_newer
-                              else _decode_player_list(o_now)))
+                # Player lists: current roster follows the newer sighting; if
+                # the caller skipped downloading names, keep the local roster.
+                if online_state == 0:
+                    now_names = []
+                elif remote_newer and has_remote_now:
+                    now_names = r_now
+                else:
+                    now_names = _decode_player_list(o_now)
                 ever_names = _merge_player_lists(
                     _merge_player_lists(o_ever, o_now), _merge_player_lists(r_ever, r_now))
                 # Keep the row dirty if it changed locally after we collected
@@ -2847,7 +2851,7 @@ def dedupe_and_compact(force=False, verbose=False):
 
 def netdb_sync_once(url, token, timeout=None, history_download=True,
                     notes_download=True, seen_names_download=True,
-                    verbose=False):
+                    online_names_download=True, verbose=False):
     """Bidirectional sync, no row caps. Returns summary dict. Raises ConnectionError.
 
     Uploads loop in NETDB_MAX_UPLOAD batches until no dirty rows remain;
@@ -2856,8 +2860,9 @@ def netdb_sync_once(url, token, timeout=None, history_download=True,
     ``history_download``/``notes_download`` can be turned off for upload-only
     nodes such as continuous scanners, which should publish findings without
     pulling the shared activity history or other people's notes.
-    ``seen_names_download=False`` leaves ``players_ever`` out of downloaded
-    rows; uploads still carry local seen names so the server learns them.
+    ``seen_names_download=False`` and ``online_names_download=False`` leave
+    ``players_ever`` / ``players_now`` out of downloaded rows; uploads still
+    carry local names so the server learns them.
     """
     url = (url or "").strip().rstrip("/")
     token = (token or "").strip()
@@ -2890,7 +2895,8 @@ def netdb_sync_once(url, token, timeout=None, history_download=True,
         payload = {"servers": wire_rows, "since": cursor,
                    "limit": NETDB_SERVER_PAGE,
                    "format": db_format.CURRENT_FORMAT,
-                   "seen_names": bool(seen_names_download)}
+                   "seen_names": bool(seen_names_download),
+                   "online_names": bool(online_names_download)}
         if cursor_seq is not None:
             payload["since_seq"] = cursor_seq
         return _netdb_request(url + "/api/sync", token, method="POST",
@@ -2955,6 +2961,9 @@ def netdb_sync_once(url, token, timeout=None, history_download=True,
         if not seen_names_download:
             for r in batch:
                 r.pop("players_ever", None)
+        if not online_names_download:
+            for r in batch:
+                r.pop("players_now", None)
         fresh = 0
         top_ts = cursor
         top_seq = cursor_seq

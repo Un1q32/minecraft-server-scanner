@@ -1003,7 +1003,7 @@ def _sync_now(url, token):
         # row payload already carries the first/last endpoints for rescan.
         summary = scanner.netdb_sync_once(
             url, token, history_download=False, notes_download=False,
-            seen_names_download=False)
+            seen_names_download=False, online_names_download=False)
     except Exception as exc:
         print(f"  sync failed: {exc}")
         return False
