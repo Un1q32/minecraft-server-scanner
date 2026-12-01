@@ -514,6 +514,8 @@ class LiveStatus:
 
     # -- lifecycle --
     def start(self, label):
+        # stop() sets this event, so reset it for the next status bar.
+        self._stop.clear()
         with self._lock:
             self.label = label
             self.stats = {"new": 0, "updated": 0, "revived": 0, "total": 0}
@@ -1770,6 +1772,8 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                                   f"target(s) not seen in the sweep...",
                                   flush=True)
                             status.start(f"round {rounds} verify missing")
+                            verified = []
+                            verify_error = None
                             try:
                                 verified, _ = scanner.scan_servers_gui(
                                     missing,
@@ -1782,13 +1786,16 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                                         scanner.STATUS_WORKERS, 64)),
                                     offline_counts=offline_counts)
                                 results.extend(verified)
-                                print(f"  verification: {len(verified)} "
-                                      f"responded", flush=True)
                             except Exception as exc:
-                                print(f"  verification failed: {exc}",
-                                      flush=True)
+                                verify_error = exc
                             finally:
                                 status.stop()
+                            if verify_error is not None:
+                                print(f"  verification failed: {verify_error}",
+                                      flush=True)
+                            else:
+                                print(f"  verification: {len(verified)} "
+                                      f"responded", flush=True)
                         else:
                             print(f"  verification: no time left for "
                                   f"{len(missing)} missing known target(s)",
