@@ -242,7 +242,21 @@ CRACKED_LOG_FILE = "cracked_scan.log"
 WHITELIST_LOG_FILE = "whitelist_scan.log"
 CRACKED_VERIFY_WORKERS = 50
 MC_ACCOUNTS_FILE = "mc_accounts.json"
-PRISM_ACCOUNTS_PATH = os.path.expandvars(r"%APPDATA%\PrismLauncher\accounts.json")
+
+
+def _default_prism_accounts_path():
+    if os.name == "nt":
+        base = os.environ.get("APPDATA", "")
+        return os.path.join(base, "PrismLauncher", "accounts.json") if base else \
+            "PrismLauncher/accounts.json"
+    if sys.platform == "darwin":
+        return os.path.expanduser(
+            "~/Library/Application Support/PrismLauncher/accounts.json")
+    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return os.path.join(base, "PrismLauncher", "accounts.json")
+
+
+PRISM_ACCOUNTS_PATH = _default_prism_accounts_path()
 PROXIES_FILE = "proxies.json"
 PROXY_TEST_HOST = "api.minecraftservices.com"
 PROXY_TEST_PORT = 443

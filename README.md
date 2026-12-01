@@ -287,6 +287,7 @@ migration, create or migrate that database with CPython first.
 
 
     python mcscan.py --init-db URL TOKEN    # save shared-DB creds to netdb.json
+    python mcscan.py --import-prism PATH    # import Prism Launcher accounts.json
     python mcscan.py --sync                  # sync shared DB (auto-full-download if local DB is missing)
     python mcscan.py --sync --sync-upload-only  # publish only; skip history/notes/names download
     python mcscan.py --download-db           # replace local servers + notes DBs from the shared DB
@@ -300,6 +301,11 @@ migration, create or migrate that database with CPython first.
     python mcscan.py --recheck-whitelist 1.2.3.4:25565  # probe whitelist status
     python mcscan.py --recheck-cracked 1.2.3.4:25565    # probe cracked/online mode
     python mcscan.py --rescan 1.2.3.4:25565  # re-ping, update local DB
+
+`--import-prism` with no path uses the platform's Prism Launcher default
+(`PrismLauncher/accounts.json` under the user data directory); pass the file
+explicitly when it lives elsewhere. It merges into `mc_accounts.json` and
+keeps existing tokens when Prism has only a refresh token.
 
 Useful flags: `--backend {auto,masscan,minescan,python}` (default `auto`,
 masscan first like the GUI), `--ports 25565,25566`, `--rate`, `--wait`,
