@@ -126,14 +126,22 @@ function formatBytes(bytes) {
 function showDownloadProgress(label, loaded, total) {
   dbProgress.hidden = false;
   let text;
+  const totalText = total > 0 ? formatBytes(total) : "";
+  // formatBytes() is longest just below a unit boundary ("1023.9 KiB"),
+  // so reserve that width from the first byte instead of letting the
+  // status text grow and shove the rest of the toolbar around.
+  const sizeWidth = Math.max(10, totalText.length);
   if (total > 0) {
     dbProgress.max = total;
-    dbProgress.value = Math.min(loaded, total);
-    const percent = Math.min(100, Math.floor((loaded / total) * 100));
-    text = `${formatBytes(loaded)} / ${formatBytes(total)} (${percent}%)`;
+    const shown = Math.min(loaded, total);
+    dbProgress.value = shown;
+    const percent = Math.min(100, Math.floor((shown / total) * 100));
+    const loadedText = formatBytes(shown).padStart(sizeWidth, "\u00A0");
+    const percentText = String(percent).padStart(3, "\u00A0");
+    text = `${loadedText} / ${totalText} (${percentText}%)`;
   } else {
     dbProgress.removeAttribute("value");
-    text = formatBytes(loaded);
+    text = formatBytes(loaded).padStart(sizeWidth, "\u00A0");
   }
   setStatus(label ? `${label} ${text}` : text);
 }
