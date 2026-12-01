@@ -3747,61 +3747,13 @@ def refresh_minecraft_account(account):
     upsert_mc_accounts([refreshed])
     return refreshed
 
-_MOJANG_RATE_LIMIT_BODY_MARKERS = (
-    "rate limit", "rate-limit", "ratelimit", "too many requests",
-    "too many request", "too many attempts", "request limit",
-    "try again later", "slow down", "retry after", "http 429",
-)
-_MOJANG_AUTH_BODY_MARKERS = (
-    "invalid session", "invalidcredentials", "invalid credentials",
-    "forbiddenoperation", "invalid token", "expired session",
-    "insufficientprivileges", "userbanned", "multiplayer is disabled",
-    "banned from multiplayer",
-)
-
-
-def _classify_mojang_http_error(exc):
-    """Classify a sessionserver HTTPError as rate limit, auth, or ambiguous.
-
-    Returns ``(is_rate_limit, detail)``. ``True``/``False`` are definitive;
-    ``None`` means a 403 whose body did not identify the cause. Mojang uses
-    403 for throttling as well as bad tokens, so a bare 403 is retried after
-    one token refresh and then treated as throttling.
-    """
-    try:
-        code = int(getattr(exc, "code", 0) or 0)
-    except Exception:
-        code = 0
-    body = ""
+def _mojang_http_error_detail(exc):
+    """Body excerpt for logs; Mojang 403s usually carry no useful text."""
     try:
         body = exc.read().decode("utf-8", errors="replace")[:1000]
     except Exception:
         body = ""
-    detail = " ".join(body.split())[:180]
-    if code == 429:
-        return True, detail
-    if code != 403:
-        return False, detail
-    try:
-        headers = getattr(exc, "headers", None) or {}
-        if headers.get("Retry-After"):
-            return True, detail
-        for name in ("X-RateLimit-Remaining", "X-Rate-Limit-Remaining"):
-            value = headers.get(name)
-            if value is not None:
-                try:
-                    if int(value) <= 0:
-                        return True, detail
-                except Exception:
-                    pass
-    except Exception:
-        pass
-    low = body.lower()
-    if any(marker in low for marker in _MOJANG_RATE_LIMIT_BODY_MARKERS):
-        return True, detail
-    if any(marker in low for marker in _MOJANG_AUTH_BODY_MARKERS):
-        return False, detail
-    return None, detail
+    return " ".join(body.split())[:180]
 
 
 def ensure_minecraft_session_join(account, server_hash, cooldown=None, retries=None):
@@ -3816,8 +3768,9 @@ def ensure_minecraft_session_join(account, server_hash, cooldown=None, retries=N
             minecraft_join_server(account, server_hash, verify=False)
             return account
         except urllib.error.HTTPError as exc:
-            is_rate, detail = _classify_mojang_http_error(exc)
-            if is_rate is True:
+            detail = _mojang_http_error_detail(exc)
+            if exc.code in (403, 429):
+                # Mojang signals sessionserver throttling with a bare 403.
                 if rate_attempts < retries:
                     rate_attempts += 1
                     time.sleep(cooldown)
@@ -3826,25 +3779,7 @@ def ensure_minecraft_session_join(account, server_hash, cooldown=None, retries=N
                     f"Mojang sessionserver rate limited join (HTTP {exc.code})"
                     + (f": {detail}" if detail else "")
                 )
-            if exc.code in (401, 403):
-                if is_rate is None and exc.code == 403:
-                    # Ambiguous 403: try one token refresh, then treat a
-                    # repeated 403 as throttling instead of a bad token.
-                    if refreshed_once:
-                        raise MinecraftSessionError(
-                            f"Mojang sessionserver rate limited join "
-                            f"(HTTP {exc.code})")
-                    try:
-                        refreshed = refresh_minecraft_account(account)
-                    except Exception:
-                        refreshed = None
-                    if not refreshed:
-                        raise MinecraftSessionError(
-                            f"Mojang sessionserver rate limited join "
-                            f"(HTTP {exc.code})")
-                    account = refreshed
-                    refreshed_once = True
-                    continue
+            if exc.code == 401:
                 if refreshed_once:
                     raise MinecraftSessionError(
                         f"Session token rejected by Mojang HTTP {exc.code}"

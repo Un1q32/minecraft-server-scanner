@@ -735,16 +735,16 @@ the timers run concurrently, so two accounts give one online login every
 starting because the server's mode is unknown until the handshake. A
 cracked result starts no new timers, so the next check can start
 immediately.
-Mojang sessionserver rate limits (HTTP 403 with a rate-limit body/header,
-or 429) are detected automatically: the probe retries the same server with
+Mojang sessionserver rate limits (HTTP 403 or 429) are detected
+automatically: every 403 is treated as throttling, since Mojang does not
+send a distinguishing message. The probe retries the same server with
 another stored account, and the rate-limited account is not used again for
-60 seconds. A bare 403 is retried once after a token refresh and then
-treated as throttling if it persists. If the next login after that wait is
-rate-limited again, the account is parked for 5 minutes. If every stored
-account is cooling down, the recheck sleeps until one is available again
-instead of skipping or failing the remaining servers. If only one account
-exists, or a second account is also rate-limited, that server keeps its
-previous whitelist verdict instead of being marked unknown.
+60 seconds. If the next login after that wait is rate-limited again, the
+account is parked for 5 minutes. If every stored account is cooling down,
+the recheck sleeps until one is available again instead of skipping or
+failing the remaining servers. A 401 is still treated as a token problem.
+If only one account exists, or a second account is also rate-limited, that
+server keeps its previous whitelist verdict instead of being marked unknown.
 
 ## Web DB viewer (`webui`)
 
