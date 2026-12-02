@@ -62,7 +62,11 @@ fn open_read_only(path: &str) -> Result<Connection, String> {
 }
 
 fn has_column(con: &Connection, name: &str) -> bool {
-    let Ok(mut stmt) = con.prepare("PRAGMA table_info(servers)") else {
+    table_has_column(con, "servers", name)
+}
+
+fn table_has_column(con: &Connection, table: &str, name: &str) -> bool {
+    let Ok(mut stmt) = con.prepare(&format!("PRAGMA table_info({table})")) else {
         return false;
     };
     let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) else {
@@ -473,12 +477,22 @@ pub fn history_json(servers_path: &str, ip: &str) -> String {
     let mut points: Vec<serde_json::Value> = Vec::new();
     let mut players: Vec<serde_json::Value> = Vec::new();
     if let Ok(con) = open_read_only(servers_path) {
-        if let Ok(mut stmt) = con.prepare(
+        let history_server_id =
+            table_has_column(&con, "server_history", "server_id");
+        let point_sql = if history_server_id {
+            "SELECT seen_at, players_online, max_players FROM (\
+               SELECT h.seen_at, h.players_online, h.max_players \
+               FROM server_history h \
+               JOIN server_ids i ON i.server_id=h.server_id \
+               WHERE i.ip_port=? ORDER BY h.seen_at DESC LIMIT ?\
+             ) ORDER BY seen_at ASC"
+        } else {
             "SELECT seen_at, players_online, max_players FROM (\
                SELECT seen_at, players_online, max_players FROM server_history \
                WHERE ip_port=? ORDER BY seen_at DESC LIMIT ?\
-             ) ORDER BY seen_at ASC",
-        ) {
+             ) ORDER BY seen_at ASC"
+        };
+        if let Ok(mut stmt) = con.prepare(point_sql) {
             if let Ok(rows) = stmt.query_map(
                 rusqlite::params![ip, HISTORY_POINT_LIMIT],
                 |r| {
@@ -517,11 +531,16 @@ pub fn history_json(servers_path: &str, ip: &str) -> String {
                 }
             }
         }
-        if let Ok(mut stmt) = con.prepare(
+        if let Ok(mut stmt) = con.prepare(if history_server_id {
+            "SELECT h.seen_at, h.players FROM server_history h \
+             JOIN server_ids i ON i.server_id=h.server_id \
+             WHERE i.ip_port=? AND h.players IS NOT NULL \
+             ORDER BY h.seen_at DESC LIMIT ?"
+        } else {
             "SELECT seen_at, players FROM server_history \
              WHERE ip_port=? AND players IS NOT NULL \
-             ORDER BY seen_at DESC LIMIT ?",
-        ) {
+             ORDER BY seen_at DESC LIMIT ?"
+        }) {
             if let Ok(rows) = stmt.query_map(
                 rusqlite::params![ip, PLAYER_EVENT_LIMIT],
                 |r| Ok((r.get::<_, f64>(0).unwrap_or(0.0),
@@ -810,6 +829,51 @@ mod tests {
             serde_json::from_str(&history_json(empty.to_str().unwrap(), "1.2.3.4:25565"))
                 .unwrap();
         assert_eq!(json["points"].as_array().unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_supports_server_id_schema() {
+        let dir = std::env::temp_dir().join(format!(
+            "dbviewer-history-v8-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("servers.db");
+        let con = Connection::open(&path).unwrap();
+        con.execute(
+            "CREATE TABLE server_ids (server_id INTEGER PRIMARY KEY, \
+             ip_port TEXT NOT NULL UNIQUE)",
+            [],
+        )
+        .unwrap();
+        con.execute(
+            "CREATE TABLE server_history (server_id INTEGER NOT NULL, \
+             seen_at INTEGER NOT NULL, players_online INTEGER, \
+             max_players INTEGER, players TEXT, \
+             PRIMARY KEY (server_id, seen_at))",
+            [],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO server_ids VALUES (1, '1.2.3.4:25565')",
+            [],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO server_history VALUES \
+             (1, 100, 2, 20, 'alice'), (1, 200, 3, 21, 'bob')",
+            [],
+        )
+        .unwrap();
+        drop(con);
+
+        let json: serde_json::Value =
+            serde_json::from_str(&history_json(path.to_str().unwrap(), "1.2.3.4:25565"))
+                .unwrap();
+        assert_eq!(json["points"].as_array().unwrap().len(), 2);
+        assert_eq!(json["points"][0]["p"], 2);
+        assert_eq!(json["points"][1]["p"], 3);
+        assert_eq!(json["players"].as_array().unwrap().len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

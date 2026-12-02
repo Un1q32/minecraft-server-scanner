@@ -986,6 +986,28 @@ bool table_exists(const char *name) {
     return found;
 }
 
+bool table_has_column(const char *table, const char *name) {
+    if (!g_db) {
+        return false;
+    }
+    std::string pragma = std::string("PRAGMA table_info(") + table + ")";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(g_db, pragma.c_str(), -1, &stmt, nullptr)
+            != SQLITE_OK) {
+        return false;
+    }
+    bool found = false;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        const unsigned char *col = sqlite3_column_text(stmt, 1);
+        if (col && strcasecmp(reinterpret_cast<const char *>(col), name) == 0) {
+            found = true;
+            break;
+        }
+    }
+    sqlite3_finalize(stmt);
+    return found;
+}
+
 std::string number_json(double value) {
     char buf[40];
     std::snprintf(buf, sizeof(buf), "%.6f", value);
@@ -999,13 +1021,21 @@ std::string history_text(const std::string &ip) {
     const long long event_limit = 20000;
     std::string out = "{\"points\":[";
     bool first = true;
+    bool history_server_id = table_exists("server_history") &&
+        table_has_column("server_history", "server_id");
     if (g_db && table_exists("server_history")) {
         sqlite3_stmt *stmt = nullptr;
-        const char *sql =
-            "SELECT seen_at, players_online, max_players FROM ("
-            "  SELECT seen_at, players_online, max_players FROM server_history"
-            "  WHERE ip_port=? ORDER BY seen_at DESC LIMIT ?"
-            ") ORDER BY seen_at ASC";
+        const char *sql = history_server_id
+            ? "SELECT seen_at, players_online, max_players FROM ("
+              "  SELECT h.seen_at, h.players_online, h.max_players"
+              "  FROM server_history h"
+              "  JOIN server_ids i ON i.server_id=h.server_id"
+              "  WHERE i.ip_port=? ORDER BY h.seen_at DESC LIMIT ?"
+              ") ORDER BY seen_at ASC"
+            : "SELECT seen_at, players_online, max_players FROM ("
+              "  SELECT seen_at, players_online, max_players FROM server_history"
+              "  WHERE ip_port=? ORDER BY seen_at DESC LIMIT ?"
+              ") ORDER BY seen_at ASC";
         if (sqlite3_prepare_v2(g_db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
             sqlite3_bind_text(stmt, 1, ip.c_str(), -1, SQLITE_TRANSIENT);
             sqlite3_bind_int64(stmt, 2, point_limit);
@@ -1081,10 +1111,14 @@ std::string history_text(const std::string &ip) {
     }
     if (g_db && has_roster_blob) {
         sqlite3_stmt *stmt = nullptr;
-        const char *sql =
-            "SELECT seen_at, players FROM server_history"
-            " WHERE ip_port=? AND players IS NOT NULL"
-            " ORDER BY seen_at DESC LIMIT ?";
+        const char *sql = history_server_id
+            ? "SELECT h.seen_at, h.players FROM server_history h"
+              " JOIN server_ids i ON i.server_id=h.server_id"
+              " WHERE i.ip_port=? AND h.players IS NOT NULL"
+              " ORDER BY h.seen_at DESC LIMIT ?"
+            : "SELECT seen_at, players FROM server_history"
+              " WHERE ip_port=? AND players IS NOT NULL"
+              " ORDER BY seen_at DESC LIMIT ?";
         if (sqlite3_prepare_v2(g_db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
             sqlite3_bind_text(stmt, 1, ip.c_str(), -1, SQLITE_TRANSIENT);
             sqlite3_bind_int64(stmt, 2, event_limit);
