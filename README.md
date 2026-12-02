@@ -875,8 +875,14 @@ SQLite checkpoint can still make a main-file/WAL pair inconsistent.
 
 ## Database format
 
-`servers.db` and the shared DB use format 7, marked with
-`PRAGMA user_version=7`.
+`servers.db` and the shared DB use format 8, marked with
+`PRAGMA user_version=8`.
+
+Format 8 replaces `server_history.ip_port` with a compact integer
+`server_id`. `server_ids` maps each `ip_port` to its id once; the `servers`
+view joins through it so `first_seen`, `last_seen`, and `ip_port` stay
+unchanged. The migration preserves every history row and fails rather than
+dropping any if a mapping is missing.
 
 Format 7 stores `server_history.seen_at` as integer epoch seconds.
 Sub-second precision is discarded. Rows that collapse onto the same second
@@ -943,7 +949,9 @@ Existing local and server databases are converted once on startup, then
 `VACUUM`ed.
 
 Both local and shared databases have one history table: `server_history`
-(one row per sighting, including its roster blob). Only the last 4 days are
+(one row per sighting, including its roster blob). Format 8 stores a compact
+`server_id` there; `server_ids` maps each `ip_port` to its id once. Only the
+last 4 days are
 retained, except the newest sighting per server (for last-seen dates); the
 ever-seen names stay on `server_state.players_ever`.
 `mcscan.py --prune-activity` removes the >4-day rows and also thins points

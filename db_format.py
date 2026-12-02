@@ -35,10 +35,18 @@ import sqlite3
 import time
 import unicodedata
 
-CURRENT_FORMAT = 7
+CURRENT_FORMAT = 8
 BASE_FORMAT = 1
 STATE_TABLE = "server_state"
 SERVER_VIEW = "servers"
+SERVER_IDS_TABLE = "server_ids"
+
+SERVER_IDS_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS server_ids ("
+    " server_id INTEGER PRIMARY KEY,"
+    " ip_port TEXT NOT NULL UNIQUE"
+    ")"
+)
 
 SERVER_STATE_SCHEMA = (
     "CREATE TABLE IF NOT EXISTS server_state ("
@@ -62,6 +70,9 @@ SERVER_STATE_SCHEMA = (
 )
 
 HISTORY_TABLES = (
+    # Legacy shape used by the pre-format-8 migrations.  Format 8 rebuilds
+    # this table with server_id; existing v8 tables are left untouched by
+    # CREATE TABLE IF NOT EXISTS.
     "CREATE TABLE IF NOT EXISTS server_history ("
     " ip_port TEXT NOT NULL,"
     " seen_at INTEGER NOT NULL,"
@@ -98,6 +109,7 @@ PLAYER_BLOB_MAX = 500
 
 def init_history_schema(con: sqlite3.Connection):
     """Create the per-sighting tables used by the viewer graphs."""
+    con.execute(SERVER_IDS_SCHEMA)
     for statement in HISTORY_TABLES:
         con.execute(statement)
     # Format 3 originally shipped without the sync flag; format 4 adds the
@@ -164,6 +176,21 @@ def ensure_view(con: sqlite3.Connection, recreate: bool = False):
         con.execute("DROP VIEW servers")
     elif existing == "table":
         # A format-2 table was not migrated; leave it alone.
+        return
+    history_cols = set()
+    if object_type(con, "server_history") == "table":
+        history_cols = set(_column_names(con, "server_history"))
+    if "server_id" in history_cols:
+        con.execute(
+            "CREATE VIEW servers AS SELECT s.*,"
+            " (SELECT MIN(seen_at) FROM server_history h"
+            "  JOIN server_ids i ON i.server_id=h.server_id"
+            "  WHERE i.ip_port=s.ip_port) AS first_seen,"
+            " (SELECT MAX(seen_at) FROM server_history h"
+            "  JOIN server_ids i ON i.server_id=h.server_id"
+            "  WHERE i.ip_port=s.ip_port) AS last_seen"
+            " FROM server_state s"
+        )
         return
     con.execute(
         "CREATE VIEW servers AS SELECT s.*,"
@@ -305,35 +332,80 @@ def merge_player_blobs(old, new) -> str | None:
     return encode_player_blob(merged)
 
 
+def ensure_server_id(con: sqlite3.Connection, ip_port) -> int | None:
+    """Return the stable integer id for an ip:port, creating it if needed."""
+    ip_port = str(ip_port or "").strip()
+    if not ip_port:
+        return None
+    row = con.execute(
+        "SELECT server_id FROM server_ids WHERE ip_port=?",
+        (ip_port,)).fetchone()
+    if row is not None:
+        try:
+            return int(row[0])
+        except Exception:
+            return None
+    try:
+        con.execute(
+            "INSERT OR IGNORE INTO server_ids(ip_port) VALUES(?)",
+            (ip_port,))
+    except Exception:
+        pass
+    row = con.execute(
+        "SELECT server_id FROM server_ids WHERE ip_port=?",
+        (ip_port,)).fetchone()
+    try:
+        return int(row[0]) if row is not None else None
+    except Exception:
+        return None
+
+
+def _history_key_col(con: sqlite3.Connection) -> str:
+    if object_type(con, "server_history") == "table":
+        cols = {str(row[1]) for row in
+                con.execute("PRAGMA table_info(server_history)")}
+        if "server_id" in cols:
+            return "server_id"
+    return "ip_port"
+
+
 def _insert_history(con, ip_port, seen_at, players_online, max_players,
-                    names=(), synced=0, merge=False):
+                    names=(), synced=0, merge=False, use_server_id=True):
     try:
         seen_at = int(float(seen_at))
     except (TypeError, ValueError):
         return
     if not ip_port or seen_at <= 0:
         return
+    if use_server_id:
+        key_col = "server_id"
+        key = ensure_server_id(con, ip_port)
+    else:
+        key_col = "ip_port"
+        key = ip_port
+    if key is None:
+        return
     players = encode_player_blob(names)
     if merge and players is not None:
         row = con.execute(
-            "SELECT players FROM server_history"
-            " WHERE ip_port=? AND seen_at=?", (ip_port, seen_at)).fetchone()
+            f"SELECT players FROM server_history"
+            f" WHERE {key_col}=? AND seen_at=?", (key, seen_at)).fetchone()
         if row is not None:
             players = merge_player_blobs(row[0], players)
             con.execute(
-                "UPDATE server_history SET players=?"
-                " WHERE ip_port=? AND seen_at=?",
-                (players, ip_port, seen_at))
+                f"UPDATE server_history SET players=?"
+                f" WHERE {key_col}=? AND seen_at=?",
+                (players, key, seen_at))
             if players:
                 con.execute(
-                    "UPDATE server_history SET synced=0"
-                    " WHERE ip_port=? AND seen_at=?", (ip_port, seen_at))
+                    f"UPDATE server_history SET synced=0"
+                    f" WHERE {key_col}=? AND seen_at=?", (key, seen_at))
             return
     con.execute(
-        "INSERT OR IGNORE INTO server_history"
-        " (ip_port, seen_at, players_online, max_players, players, synced)"
-        " VALUES (?, ?, ?, ?, ?, ?)",
-        (ip_port, seen_at, players_online, max_players, players, synced))
+        f"INSERT OR IGNORE INTO server_history"
+        f" ({key_col}, seen_at, players_online, max_players, players,"
+        f"  synced) VALUES (?, ?, ?, ?, ?, ?)",
+        (key, seen_at, players_online, max_players, players, synced))
 
 
 # Activity history retention and thinning.  Sighting rows power the
@@ -353,11 +425,12 @@ def prune_history(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SEC
     (``players_ever``) is stored on server_state and is not affected.
     """
     cutoff = (time.time() if now is None else float(now)) - max_age_seconds
+    key_col = _history_key_col(con)
     cur = con.execute(
         "DELETE FROM server_history"
         " WHERE seen_at < ?"
         "   AND EXISTS (SELECT 1 FROM server_history newer"
-        "               WHERE newer.ip_port = server_history.ip_port"
+        f"               WHERE newer.{key_col} = server_history.{key_col}"
         "                 AND newer.seen_at > server_history.seen_at)",
         (cutoff,))
     return max(0, int(cur.rowcount or 0))
@@ -382,13 +455,14 @@ def prune_activity(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SE
 
     con.execute("DROP TABLE IF EXISTS temp.history_prune_ids")
     con.execute("CREATE TEMP TABLE history_prune_ids (rowid INTEGER PRIMARY KEY)")
+    key_col = _history_key_col(con)
     rows = con.execute(
-        "SELECT rowid, ip_port, seen_at,"
+        f"SELECT rowid, {key_col}, seen_at,"
         " CASE WHEN players IS NOT NULL AND length(players) > 0"
         "      THEN 1 ELSE 0 END"
-        " FROM server_history ORDER BY ip_port ASC, seen_at ASC")
+        f" FROM server_history ORDER BY {key_col} ASC, seen_at ASC")
     pending = []
-    current_ip = None
+    current_server = None
     last_kept = 0.0
     last_was_deleted = False
     batch = []
@@ -408,14 +482,14 @@ def prune_activity(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SE
             batch = []
 
     for rowid, ip, seen_at, has_players in rows:
-        if ip != current_ip:
+        if ip != current_server:
             # Keep the newest point of the previous server even when it
             # falls inside the spacing window.
             if last_was_deleted and pending:
                 pending.pop()
             flush_pending()
             flush_batch()
-            current_ip = ip
+            current_server = ip
             last_kept = float(seen_at or 0)
             last_was_deleted = False
             continue
@@ -560,9 +634,11 @@ def deduplicate_ports(con, min_ports=DEDUPE_MIN_PORTS, mark_dirty=True):
         for chunk in _dedupe_chunks(all_ips):
             marks = ",".join("?" * len(chunk))
             for ip, first, last in con.execute(
-                    f"SELECT ip_port, MIN(seen_at), MAX(seen_at)"
-                    f" FROM server_history WHERE ip_port IN ({marks})"
-                    f" GROUP BY ip_port", chunk):
+                    f"SELECT i.ip_port, MIN(h.seen_at), MAX(h.seen_at)"
+                    f" FROM server_history h"
+                    f" JOIN server_ids i ON i.server_id=h.server_id"
+                    f" WHERE i.ip_port IN ({marks})"
+                    f" GROUP BY i.ip_port", chunk):
                 history[ip] = (float(first or 0), float(last or 0))
 
         removed_state = removed_history = inserted_history = 0
@@ -631,7 +707,9 @@ def deduplicate_ports(con, min_ports=DEDUPE_MIN_PORTS, mark_dirty=True):
             for chunk in _dedupe_chunks(duplicate_ips):
                 marks = ",".join("?" * len(chunk))
                 cur = con.execute(
-                    f"DELETE FROM server_history WHERE ip_port IN ({marks})", chunk)
+                    f"DELETE FROM server_history WHERE server_id IN"
+                    f" (SELECT server_id FROM server_ids"
+                    f"  WHERE ip_port IN ({marks}))", chunk)
                 removed_history += max(0, cur.rowcount)
 
             ever_json = json.dumps(sorted(ever_names, key=str.lower)[:DEDUPE_PLAYER_CAP],
@@ -743,13 +821,15 @@ def _populate_history_from_columns(con: sqlite3.Connection):
         if abs(last_seen - first_seen) < 1e-9:
             # Single known sighting: its current player data belongs here.
             _insert_history(con, ip_port, first_seen, online, maximum,
-                            list(ever_names) + list(now_names))
+                            list(ever_names) + list(now_names),
+                            use_server_id=False)
         else:
             # Every-seen names go to the first sighting so they survive;
             # today's online count/roster belongs to the last sighting.
-            _insert_history(con, ip_port, first_seen, None, None, ever_names)
+            _insert_history(con, ip_port, first_seen, None, None, ever_names,
+                            use_server_id=False)
             _insert_history(con, ip_port, last_seen, online, maximum,
-                            now_names)
+                            now_names, use_server_id=False)
 
 
 def detect_format(con: sqlite3.Connection) -> int:
@@ -764,6 +844,8 @@ def detect_format(con: sqlite3.Connection) -> int:
         version = 0
     if version >= CURRENT_FORMAT:
         return CURRENT_FORMAT
+    if version >= 7:
+        return 7
     if version >= 6:
         return 6
     if version >= 5:
@@ -1155,6 +1237,79 @@ def _migrate_6_to_7(con: sqlite3.Connection) -> bool:
         raise
 
 
+def _migrate_7_to_8(con: sqlite3.Connection) -> bool:
+    """Format 8 replaces the repeated history ip_port text with server_id."""
+    if object_type(con, "server_history") != "table":
+        con.execute(SERVER_IDS_SCHEMA)
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS server_history ("
+            " server_id INTEGER NOT NULL, seen_at INTEGER NOT NULL,"
+            " players_online INTEGER, max_players INTEGER,"
+            " players TEXT, synced INTEGER DEFAULT 0,"
+            " PRIMARY KEY (server_id, seen_at))")
+        init_history_schema(con)
+        ensure_view(con)
+        con.execute("PRAGMA user_version=8")
+        con.commit()
+        return False
+    columns = {str(row[1]) for row in
+               con.execute("PRAGMA table_info(server_history)")}
+    if "server_id" in columns:
+        con.execute(SERVER_IDS_SCHEMA)
+        con.execute("PRAGMA user_version=8")
+        con.commit()
+        return False
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        con.execute(SERVER_IDS_SCHEMA)
+        con.execute(
+            "INSERT OR IGNORE INTO server_ids(ip_port)"
+            " SELECT ip_port FROM server_state")
+        con.execute(
+            "INSERT OR IGNORE INTO server_ids(ip_port)"
+            " SELECT DISTINCT ip_port FROM server_history")
+        con.execute("DROP TABLE IF EXISTS server_history_v8")
+        con.execute(
+            "CREATE TABLE server_history_v8 ("
+            " server_id INTEGER NOT NULL, seen_at INTEGER NOT NULL,"
+            " players_online INTEGER, max_players INTEGER,"
+            " players TEXT, synced INTEGER DEFAULT 0,"
+            " PRIMARY KEY (server_id, seen_at))")
+        con.execute(
+            "INSERT INTO server_history_v8"
+            " (server_id, seen_at, players_online, max_players, players,"
+            "  synced)"
+            " SELECT i.server_id, h.seen_at, h.players_online,"
+            "        h.max_players, h.players, h.synced"
+            " FROM server_history h"
+            " JOIN server_ids i ON i.ip_port=h.ip_port")
+        old_count = int(con.execute(
+            "SELECT COUNT(*) FROM server_history").fetchone()[0] or 0)
+        new_count = int(con.execute(
+            "SELECT COUNT(*) FROM server_history_v8").fetchone()[0] or 0)
+        if new_count != old_count:
+            raise RuntimeError(
+                f"server history migration lost rows: {old_count} -> {new_count}")
+        con.execute("DROP VIEW IF EXISTS servers")
+        con.execute("DROP TABLE server_history")
+        con.execute("ALTER TABLE server_history_v8 RENAME TO server_history")
+        init_history_schema(con)
+        ensure_view(con)
+        con.execute("PRAGMA user_version=8")
+        con.commit()
+        try:
+            con.execute("VACUUM")
+        except Exception:
+            pass
+        return True
+    except Exception:
+        try:
+            con.rollback()
+        except Exception:
+            pass
+        raise
+
+
 def migrate(con: sqlite3.Connection) -> bool:
     """Upgrade the database to the current format in place."""
     changed = False
@@ -1170,6 +1325,8 @@ def migrate(con: sqlite3.Connection) -> bool:
         changed = _migrate_5_to_6(con) or changed
     if detect_format(con) < 7:
         changed = _migrate_6_to_7(con) or changed
+    if detect_format(con) < 8:
+        changed = _migrate_7_to_8(con) or changed
     try:
         version = int(con.execute("PRAGMA user_version").fetchone()[0] or 0)
     except Exception:
@@ -1314,7 +1471,7 @@ def ensure_format(con: sqlite3.Connection) -> int:
     fmt = detect_format(con)
     if fmt >= CURRENT_FORMAT:
         init_history_schema(con)
-        ensure_view(con)
+        ensure_view(con, recreate=True)
         con.execute(f"PRAGMA user_version={CURRENT_FORMAT}")
         con.commit()
         clean_spoofed_player_data(con)

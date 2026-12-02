@@ -1801,24 +1801,35 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 con = db_connect(self.server.db_path)
                 try:
+                    id_cache = {}
+
+                    def sid(ip):
+                        if ip not in id_cache:
+                            id_cache[ip] = db_format.ensure_server_id(con, ip)
+                        return id_cache[ip]
+
                     before = con.total_changes
                     for (ip_port, seen_at), vals in sorted(
                             history_by_key.items()):
                         online, maximum, players = vals
+                        server_id = sid(ip_port)
+                        if server_id is None:
+                            continue
                         exact = con.execute(
                             "SELECT 1 FROM server_history"
-                            " WHERE ip_port=? AND seen_at=? LIMIT 1",
-                            (ip_port, seen_at)).fetchone()
+                            " WHERE server_id=? AND seen_at=? LIMIT 1",
+                            (server_id, seen_at)).fetchone()
                         if exact:
                             con.execute(
                                 "INSERT INTO server_history"
-                                " (ip_port, seen_at, players_online,"
+                                " (server_id, seen_at, players_online,"
                                 " max_players, players, synced)"
                                 " VALUES (?, ?, ?, ?, ?, 1)"
-                                " ON CONFLICT(ip_port, seen_at) DO UPDATE SET"
+                                " ON CONFLICT(server_id, seen_at) DO UPDATE SET"
                                 " players=COALESCE(server_history.players,"
                                 " excluded.players)",
-                                (ip_port, seen_at, online, maximum, players))
+                                (server_id, seen_at, online, maximum,
+                                 players))
                             continue
                         has_players = ((online or 0) > 0 or bool(players))
                         gap = (db_format.ACTIVITY_PLAYER_GAP_SECONDS
@@ -1826,34 +1837,38 @@ class Handler(BaseHTTPRequestHandler):
                                else db_format.ACTIVITY_EMPTY_GAP_SECONDS)
                         near = con.execute(
                             "SELECT 1 FROM server_history"
-                            " WHERE ip_port=? AND seen_at > ? AND seen_at < ?"
-                            " LIMIT 1",
-                            (ip_port, seen_at - gap,
+                            " WHERE server_id=? AND seen_at > ?"
+                            " AND seen_at < ? LIMIT 1",
+                            (server_id, seen_at - gap,
                              seen_at + gap)).fetchone()
                         if near is not None:
                             rejected_history += 1
                             continue
                         con.execute(
                             "INSERT INTO server_history"
-                            " (ip_port, seen_at, players_online, max_players,"
-                            " players, synced) VALUES (?, ?, ?, ?, ?, 1)",
-                            (ip_port, seen_at, online, maximum, players))
+                            " (server_id, seen_at, players_online,"
+                            " max_players, players, synced)"
+                            " VALUES (?, ?, ?, ?, ?, 1)",
+                            (server_id, seen_at, online, maximum, players))
                     merged_history = con.total_changes - before
                     before = con.total_changes
                     for (ip_port, seen_at), names in sorted(
                             player_groups.items()):
+                        server_id = sid(ip_port)
+                        if server_id is None:
+                            continue
                         row = con.execute(
                             "SELECT players FROM server_history"
-                            " WHERE ip_port=? AND seen_at=?",
-                            (ip_port, seen_at)).fetchone()
+                            " WHERE server_id=? AND seen_at=?",
+                            (server_id, seen_at)).fetchone()
                         merged = db_format.merge_player_blobs(
                             row[0] if row else None, names)
                         if row is None:
                             near = con.execute(
                                 "SELECT 1 FROM server_history"
-                                " WHERE ip_port=? AND seen_at > ?"
+                                " WHERE server_id=? AND seen_at > ?"
                                 " AND seen_at < ? LIMIT 1",
-                                (ip_port,
+                                (server_id,
                                  seen_at - db_format.ACTIVITY_PLAYER_GAP_SECONDS,
                                  seen_at + db_format.ACTIVITY_PLAYER_GAP_SECONDS)
                             ).fetchone()
@@ -1862,15 +1877,15 @@ class Handler(BaseHTTPRequestHandler):
                                 continue
                             con.execute(
                                 "INSERT OR IGNORE INTO server_history"
-                                " (ip_port, seen_at, players_online,"
+                                " (server_id, seen_at, players_online,"
                                 " max_players, players, synced)"
                                 " VALUES (?, ?, NULL, NULL, ?, 1)",
-                                (ip_port, seen_at, merged))
+                                (server_id, seen_at, merged))
                         elif merged != row[0]:
                             con.execute(
                                 "UPDATE server_history SET players=?,"
-                                " synced=1 WHERE ip_port=? AND seen_at=?",
-                                (merged, ip_port, seen_at))
+                                " synced=1 WHERE server_id=? AND seen_at=?",
+                                (merged, server_id, seen_at))
                     merged_players = con.total_changes - before
                     con.commit()
                     if history_values or player_groups:
@@ -1880,10 +1895,12 @@ class Handler(BaseHTTPRequestHandler):
                     if download:
                         con.row_factory = sqlite3.Row
                         cur = con.execute(
-                            "SELECT rowid AS seq, ip_port, seen_at,"
-                            " players_online, max_players, players"
-                            " FROM server_history WHERE rowid > ?"
-                            " ORDER BY rowid ASC LIMIT ?",
+                            "SELECT h.rowid AS seq, i.ip_port, h.seen_at,"
+                            " h.players_online, h.max_players, h.players"
+                            " FROM server_history h"
+                            " JOIN server_ids i ON i.server_id=h.server_id"
+                            " WHERE h.rowid > ?"
+                            " ORDER BY h.rowid ASC LIMIT ?",
                             (history_since, limit))
                         history_out = [dict(r) for r in cur.fetchall()]
                         players_out = []
