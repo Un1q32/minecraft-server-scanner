@@ -113,6 +113,7 @@ public class ServerBrowserScreen extends DropdownScreen {
 	protected void init() {
 		WhitelistAutoUpdate.attach(this);
 		CrackedAutoUpdate.attach(this);
+		boolean sharedDb = BundledScanner.loadCredentials().configured();
 		boolean sameQuery = this.query.equals(rememberedPositionQuery);
 		this.pendingScrollOffset = !sameQuery ? 0.0
 			: (this.list == null ? rememberedScrollOffset : this.list.scrollAmount());
@@ -141,7 +142,8 @@ public class ServerBrowserScreen extends DropdownScreen {
 			directionArrow(this.primaryDescending()), button -> this.toggleDirection())
 			.bounds(paneX + sortWidth + GAP, SEARCH_ROW_Y, ROW_HEIGHT, ROW_HEIGHT).build());
 
-		int filterWidth = Math.max(44, (leftWidth - 4 * GAP) / 5);
+		int filterCount = 5;
+		int filterWidth = Math.max(44, (leftWidth - (filterCount - 1) * GAP) / filterCount);
 		this.addRenderableWidget(new Dropdown<>(MARGIN, FILTER_ROW_Y, filterWidth, ROW_HEIGHT, "Status", ServerDatabase.OnlineFilter.values(), this.query.online(),
 			online -> this.setQuery(this.query.withOnline(online))));
 		this.addRenderableWidget(new Dropdown<>(MARGIN + filterWidth + GAP, FILTER_ROW_Y, filterWidth, ROW_HEIGHT, "Players", ServerDatabase.PlayersFilter.values(), this.query.players(),
@@ -187,7 +189,6 @@ public class ServerBrowserScreen extends DropdownScreen {
 		this.syncButton = this.addRenderableWidget(this.actionButton("Sync DB",
 			"Run mcscan.py --sync, then reload the server list",
 			actionRowX + 2 * (ACTION_BUTTON_WIDTH + GAP), actionRowY, this::syncDatabase));
-		boolean sharedDb = BundledScanner.loadCredentials().configured();
 		this.rescanButton.visible = sharedDb;
 		this.whitelistButton.visible = sharedDb;
 		this.syncButton.visible = sharedDb;
@@ -563,7 +564,9 @@ public class ServerBrowserScreen extends DropdownScreen {
 		this.addButton.active = hasSelection;
 		this.copyButton.active = hasSelection;
 		this.historyButton.active = hasSelection;
-		this.notesButton.active = hasSelection;
+		if (this.notesButton != null) {
+			this.notesButton.active = hasSelection;
+		}
 		boolean sharedDb = BundledScanner.loadCredentials().configured();
 		this.rescanButton.visible = sharedDb;
 		this.whitelistButton.visible = sharedDb;
