@@ -59,8 +59,8 @@ public final class ServerDatabase {
 		"protocol",
 		"cracked",
 		"substr(whitelist, 1, 1024) AS whitelist",
-		"(SELECT MIN(seen_at) FROM server_history h WHERE h.ip_port = s.ip_port) AS first_seen",
-		"(SELECT MAX(seen_at) FROM server_history h WHERE h.ip_port = s.ip_port) AS last_seen",
+		"(SELECT MIN(seen_at) FROM server_history h JOIN server_ids i ON i.server_id = h.server_id WHERE i.ip_port = s.ip_port) AS first_seen",
+		"(SELECT MAX(seen_at) FROM server_history h JOIN server_ids i ON i.server_id = h.server_id WHERE i.ip_port = s.ip_port) AS last_seen",
 		"times_seen",
 		"port",
 		"substr(last_source, 1, 300) AS last_source",
@@ -73,15 +73,17 @@ public final class ServerDatabase {
 	private static final Set<SchemaObject> EXPECTED_SCHEMA = Set.of(
 		new SchemaObject("table", "server_state", "server_state", "CREATE TABLE \"server_state\" (ip_port TEXT PRIMARY KEY, host TEXT DEFAULT '', port INTEGER DEFAULT 25565, motd TEXT DEFAULT '', players_online INTEGER DEFAULT 0, max_players INTEGER DEFAULT 0, version TEXT DEFAULT '', protocol INTEGER, cracked INTEGER DEFAULT 0, whitelist TEXT DEFAULT '', times_seen INTEGER DEFAULT 1, last_source TEXT DEFAULT '', seq INTEGER DEFAULT 0, players_now TEXT, players_ever TEXT, online INTEGER DEFAULT 1)"),
 		new SchemaObject("index", "sqlite_autoindex_server_state_1", "server_state", null),
-		new SchemaObject("table", "server_history", "server_history", "CREATE TABLE server_history ( ip_port TEXT NOT NULL, seen_at REAL NOT NULL, players_online INTEGER, max_players INTEGER, synced INTEGER DEFAULT 0, players TEXT, PRIMARY KEY (ip_port, seen_at))"),
+		new SchemaObject("table", "server_history", "server_history", "CREATE TABLE \"server_history\" ( server_id INTEGER NOT NULL, seen_at INTEGER NOT NULL, players_online INTEGER, max_players INTEGER, players TEXT, synced INTEGER DEFAULT 0, PRIMARY KEY (server_id, seen_at))"),
 		new SchemaObject("index", "sqlite_autoindex_server_history_1", "server_history", null),
+		new SchemaObject("table", "server_ids", "server_ids", "CREATE TABLE server_ids ( server_id INTEGER PRIMARY KEY, ip_port TEXT NOT NULL UNIQUE)"),
+		new SchemaObject("index", "sqlite_autoindex_server_ids_1", "server_ids", null),
 		new SchemaObject("table", "db_meta", "db_meta", "CREATE TABLE db_meta ( key TEXT PRIMARY KEY, value TEXT)"),
 		new SchemaObject("index", "sqlite_autoindex_db_meta_1", "db_meta", null),
 		new SchemaObject("index", "idx_server_state_seq", "server_state", "CREATE INDEX idx_server_state_seq ON server_state(seq ASC)"),
 		new SchemaObject("index", "idx_server_state_version", "server_state", "CREATE INDEX idx_server_state_version ON server_state(version)"),
 		new SchemaObject("index", "idx_server_history_unsynced", "server_history", "CREATE INDEX idx_server_history_unsynced ON server_history(seen_at ASC) WHERE synced=0"),
 		new SchemaObject("index", "idx_server_history_players_time", "server_history", "CREATE INDEX idx_server_history_players_time ON server_history(seen_at DESC) WHERE players IS NOT NULL"),
-		new SchemaObject("view", "servers", "servers", "CREATE VIEW servers AS SELECT s.*, (SELECT MIN(seen_at) FROM server_history h  WHERE h.ip_port=s.ip_port) AS first_seen, (SELECT MAX(seen_at) FROM server_history h  WHERE h.ip_port=s.ip_port) AS last_seen FROM server_state s")
+		new SchemaObject("view", "servers", "servers", "CREATE VIEW servers AS SELECT s.*, (SELECT MIN(seen_at) FROM server_history h  JOIN server_ids i ON i.server_id=h.server_id  WHERE i.ip_port=s.ip_port) AS first_seen, (SELECT MAX(seen_at) FROM server_history h  JOIN server_ids i ON i.server_id=h.server_id  WHERE i.ip_port=s.ip_port) AS last_seen FROM server_state s")
 	);
 
 	private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(runnable -> {
@@ -474,8 +476,9 @@ public final class ServerDatabase {
 			List<HistoryPoint> points = new ArrayList<>();
 			try (PreparedStatement statement = connection.prepareStatement(
 					"SELECT seen_at, players_online, max_players FROM ("
-						+ " SELECT seen_at, players_online, max_players FROM server_history"
-						+ " WHERE ip_port = ? ORDER BY seen_at DESC LIMIT 5000"
+						+ " SELECT h.seen_at, h.players_online, h.max_players FROM server_history h"
+						+ " JOIN server_ids i ON i.server_id = h.server_id"
+						+ " WHERE i.ip_port = ? ORDER BY h.seen_at DESC LIMIT 5000"
 						+ ") ORDER BY seen_at ASC")) {
 				statement.setString(1, hostAndPort);
 				try (ResultSet rs = statement.executeQuery()) {
@@ -514,9 +517,10 @@ public final class ServerDatabase {
 			Map<String, List<Double>> byName = new LinkedHashMap<>();
 			int total = 0;
 			try (PreparedStatement statement = connection.prepareStatement(
-					"SELECT seen_at, players FROM server_history"
-						+ " WHERE ip_port = ? AND players IS NOT NULL"
-						+ " ORDER BY seen_at DESC LIMIT 20000")) {
+					"SELECT h.seen_at, h.players FROM server_history h"
+						+ " JOIN server_ids i ON i.server_id = h.server_id"
+						+ " WHERE i.ip_port = ? AND h.players IS NOT NULL"
+						+ " ORDER BY h.seen_at DESC LIMIT 20000")) {
 				statement.setString(1, hostAndPort);
 				try (ResultSet rs = statement.executeQuery()) {
 					while (total < 20000 && rs.next()) {
