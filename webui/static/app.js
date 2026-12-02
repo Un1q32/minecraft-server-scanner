@@ -1517,12 +1517,12 @@ async function boot() {
     setStatus("Starting WebAssembly…");
     if (typeof createCore !== "function") {
       // The script tag failed or was blocked; try once more explicitly.
-      await loadScript("core.js?v=10-retry");
+      await loadScript("core.js?v=17-retry");
     }
     if (typeof createCore !== "function") {
       let detail = "";
       try {
-        const probe = await fetch(assetUrl("core.js?v=10-probe"), { cache: "no-store" });
+        const probe = await fetch(assetUrl("core.js?v=17-probe"), { cache: "no-store" });
         const body = await probe.text();
         detail = ` — ${probe.status}, ${probe.headers.get("content-type") || "no content-type"}, ${body.length} bytes`;
       } catch (probeError) {
@@ -1534,7 +1534,7 @@ async function boot() {
       );
     }
     core = await createCore({
-      locateFile: (file) => assetUrl(file) + "?v=10",
+      locateFile: (file) => assetUrl(file) + "?v=17",
       print: () => {},
       printErr: () => {},
     });
