@@ -187,6 +187,10 @@ public class ServerBrowserScreen extends DropdownScreen {
 		this.syncButton = this.addRenderableWidget(this.actionButton("Sync DB",
 			"Run mcscan.py --sync, then reload the server list",
 			actionRowX + 2 * (ACTION_BUTTON_WIDTH + GAP), actionRowY, this::syncDatabase));
+		boolean sharedDb = BundledScanner.loadCredentials().configured();
+		this.rescanButton.visible = sharedDb;
+		this.whitelistButton.visible = sharedDb;
+		this.syncButton.visible = sharedDb;
 
 		int screenRowY = this.height - 22;
 		int screenRowX = this.footerRowX(4);
@@ -560,9 +564,13 @@ public class ServerBrowserScreen extends DropdownScreen {
 		this.copyButton.active = hasSelection;
 		this.historyButton.active = hasSelection;
 		this.notesButton.active = hasSelection;
-		this.rescanButton.active = idle && hasSelection;
-		this.whitelistButton.active = idle && hasSelection;
-		this.syncButton.active = idle;
+		boolean sharedDb = BundledScanner.loadCredentials().configured();
+		this.rescanButton.visible = sharedDb;
+		this.whitelistButton.visible = sharedDb;
+		this.syncButton.visible = sharedDb;
+		this.rescanButton.active = sharedDb && idle && hasSelection;
+		this.whitelistButton.active = sharedDb && idle && hasSelection;
+		this.syncButton.active = sharedDb && idle;
 		this.redownloadButton.active = idle;
 	}
 

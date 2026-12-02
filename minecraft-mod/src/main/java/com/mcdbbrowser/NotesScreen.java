@@ -79,6 +79,7 @@ public class NotesScreen extends Screen {
 		this.syncButton = this.addRenderableWidget(Button.builder(Component.literal("Sync"),
 			button -> this.sync())
 			.bounds(footerX + 3 * step, y, buttonWidth, ROW_HEIGHT).build());
+		this.syncButton.visible = BundledScanner.loadCredentials().configured();
 		this.addRenderableWidget(Button.builder(CommonComponents.GUI_BACK, button -> this.onClose())
 			.bounds(footerX + 4 * step, y, buttonWidth, ROW_HEIGHT).build());
 
@@ -113,7 +114,9 @@ public class NotesScreen extends Screen {
 		this.addButton.active = !this.busy;
 		this.openButton.active = !this.busy && hasSelection;
 		this.deleteButton.active = !this.busy && hasSelection;
-		this.syncButton.active = !this.busy;
+		boolean sharedDb = BundledScanner.loadCredentials().configured();
+		this.syncButton.visible = sharedDb;
+		this.syncButton.active = sharedDb && !this.busy;
 	}
 
 	private void openSelected() {
