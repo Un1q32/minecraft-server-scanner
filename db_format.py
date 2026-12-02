@@ -35,7 +35,7 @@ import sqlite3
 import time
 import unicodedata
 
-CURRENT_FORMAT = 6
+CURRENT_FORMAT = 7
 BASE_FORMAT = 1
 STATE_TABLE = "server_state"
 SERVER_VIEW = "servers"
@@ -64,7 +64,7 @@ SERVER_STATE_SCHEMA = (
 HISTORY_TABLES = (
     "CREATE TABLE IF NOT EXISTS server_history ("
     " ip_port TEXT NOT NULL,"
-    " seen_at REAL NOT NULL,"
+    " seen_at INTEGER NOT NULL,"
     " players_online INTEGER,"
     " max_players INTEGER,"
     " players TEXT,"
@@ -307,6 +307,10 @@ def merge_player_blobs(old, new) -> str | None:
 
 def _insert_history(con, ip_port, seen_at, players_online, max_players,
                     names=(), synced=0, merge=False):
+    try:
+        seen_at = int(float(seen_at))
+    except (TypeError, ValueError):
+        return
     if not ip_port or seen_at <= 0:
         return
     players = encode_player_blob(names)
@@ -680,15 +684,15 @@ def insert_range(con, ip_port, first_seen, last_seen, players_online,
     the first sighting so they are not lost.  When both endpoints are the
     same, there is one sighting with both player lists.
     """
-    first_seen = _to_float(first_seen)
-    last_seen = _to_float(last_seen)
+    first_seen = int(_to_float(first_seen))
+    last_seen = int(_to_float(last_seen))
     if first_seen <= 0 and last_seen <= 0:
         return
     if first_seen <= 0:
         first_seen = last_seen
     if last_seen <= 0:
         last_seen = first_seen
-    if abs(last_seen - first_seen) < 1e-9:
+    if first_seen == last_seen:
         _insert_history(con, ip_port, first_seen, players_online,
                         max_players, list(ever_names) + list(now_names),
                         synced)
@@ -723,8 +727,8 @@ def _populate_history_from_columns(con: sqlite3.Connection):
         f"SELECT {', '.join(select)} FROM servers").fetchall()
     for row in rows:
         ip_port = str(row[0] or "")
-        first_seen = _to_float(row[1])
-        last_seen = _to_float(row[2])
+        first_seen = int(_to_float(row[1]))
+        last_seen = int(_to_float(row[2]))
         values = dict(zip(extra, row[3:]))
         online = _to_int(values.get("players_online"), 0)
         maximum = _to_int(values.get("max_players"), 0)
@@ -760,6 +764,8 @@ def detect_format(con: sqlite3.Connection) -> int:
         version = 0
     if version >= CURRENT_FORMAT:
         return CURRENT_FORMAT
+    if version >= 6:
+        return 6
     if version >= 5:
         return 5
     if version >= 4:
@@ -1036,7 +1042,7 @@ def _migrate_3_to_4(con: sqlite3.Connection) -> bool:
         for ip_port, seen_at, name in con.execute(
                 "SELECT ip_port, seen_at, player_name FROM player_history"
                 " ORDER BY ip_port, seen_at"):
-            key = (str(ip_port or ""), float(seen_at or 0))
+            key = (str(ip_port or ""), int(float(seen_at or 0)))
             if not key[0] or key[1] <= 0:
                 continue
             if key != state["key"]:
@@ -1091,6 +1097,59 @@ def _migrate_5_to_6(con: sqlite3.Connection) -> bool:
     return True
 
 
+def _migrate_6_to_7(con: sqlite3.Connection) -> bool:
+    """Format 7 stores history timestamps as integer epoch seconds."""
+    if object_type(con, "server_history") != "table":
+        con.execute("PRAGMA user_version=7")
+        con.commit()
+        return False
+    columns = {str(row[1]): str(row[2] or "") for row in
+               con.execute("PRAGMA table_info(server_history)")}
+    if "INT" in columns.get("seen_at", "").upper():
+        con.execute("PRAGMA user_version=7")
+        con.commit()
+        return False
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        con.execute("DROP TABLE IF EXISTS server_history_v7")
+        con.execute(
+            "CREATE TABLE server_history_v7 ("
+            " ip_port TEXT NOT NULL, seen_at INTEGER NOT NULL,"
+            " players_online INTEGER, max_players INTEGER,"
+            " players TEXT, synced INTEGER DEFAULT 0,"
+            " PRIMARY KEY (ip_port, seen_at))")
+        # Group rows that collapse onto the same integer second.  The
+        # concatenated player blobs are deduplicated when decoded, so no
+        # sampled names are lost; counts keep the highest value seen and
+        # synced stays 0 if any member still needs uploading.
+        con.execute(
+            "INSERT INTO server_history_v7"
+            " (ip_port, seen_at, players_online, max_players, players,"
+            "  synced)"
+            " SELECT ip_port, CAST(seen_at AS INTEGER),"
+            "        MAX(players_online), MAX(max_players),"
+            "        group_concat(players, char(31)),"
+            "        MIN(COALESCE(synced, 0))"
+            " FROM server_history"
+            " GROUP BY ip_port, CAST(seen_at AS INTEGER)")
+        con.execute("DROP TABLE server_history")
+        con.execute("ALTER TABLE server_history_v7 RENAME TO server_history")
+        init_history_schema(con)
+        con.execute("PRAGMA user_version=7")
+        con.commit()
+        try:
+            con.execute("VACUUM")
+        except Exception:
+            pass
+        return True
+    except Exception:
+        try:
+            con.rollback()
+        except Exception:
+            pass
+        raise
+
+
 def migrate(con: sqlite3.Connection) -> bool:
     """Upgrade the database to the current format in place."""
     changed = False
@@ -1102,8 +1161,10 @@ def migrate(con: sqlite3.Connection) -> bool:
         changed = _migrate_3_to_4(con) or changed
     if detect_format(con) < 5:
         changed = _migrate_4_to_5(con) or changed
-    if detect_format(con) < CURRENT_FORMAT:
+    if detect_format(con) < 6:
         changed = _migrate_5_to_6(con) or changed
+    if detect_format(con) < 7:
+        changed = _migrate_6_to_7(con) or changed
     try:
         version = int(con.execute("PRAGMA user_version").fetchone()[0] or 0)
     except Exception:

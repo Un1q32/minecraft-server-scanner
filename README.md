@@ -875,8 +875,15 @@ SQLite checkpoint can still make a main-file/WAL pair inconsistent.
 
 ## Database format
 
-`servers.db` and the shared DB use format 6, marked with
-`PRAGMA user_version=6`.
+`servers.db` and the shared DB use format 7, marked with
+`PRAGMA user_version=7`.
+
+Format 7 stores `server_history.seen_at` as integer epoch seconds.
+Sub-second precision is discarded. Rows that collapse onto the same second
+are merged: player blobs are unioned, the highest player counts are kept, and
+the row stays unsynced if any member needed uploading. The one-time migration
+rebuilds and vacuums the history table. As with other format bumps, update
+all scanners before syncing with the shared server.
 
 Format 6 keeps the format-5 schema and adds `server_state.online`: `1` when
 the most recent scan attempt reached the server, `0` when that attempt timed

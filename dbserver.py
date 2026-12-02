@@ -629,7 +629,7 @@ def sanitize_history_row(raw, now=None, cutoff=None):
     if not ip_port:
         return None
     try:
-        seen_at = float(raw.get("seen_at", 0) or 0)
+        seen_at = int(float(raw.get("seen_at", 0) or 0))
     except Exception:
         return None
     now = now or _utcnow()
@@ -656,7 +656,7 @@ def sanitize_player_event(raw, now=None, cutoff=None):
             or db_format.is_anonymous_player_name(name)):
         return None
     try:
-        seen_at = float(raw.get("seen_at", 0) or 0)
+        seen_at = int(float(raw.get("seen_at", 0) or 0))
     except Exception:
         return None
     now = now or _utcnow()

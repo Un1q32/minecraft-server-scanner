@@ -889,7 +889,7 @@ def _record_server_result_locked(con, result, source, now):
         "INSERT OR IGNORE INTO server_history"
         " (ip_port, seen_at, players_online, max_players, players)"
         " VALUES (?, ?, ?, ?, ?)",
-        (ip_port, now, online, maximum,
+        (ip_port, int(now), online, maximum,
          db_format.encode_player_blob(activity_names)))
     return True
 
@@ -1892,7 +1892,7 @@ def netdb_merge_history(history_rows, player_rows):
         if not ip_port:
             continue
         try:
-            seen_at = float(raw.get("seen_at", 0) or 0)
+            seen_at = int(float(raw.get("seen_at", 0) or 0))
         except Exception:
             continue
         if seen_at <= 0:
@@ -1926,7 +1926,7 @@ def netdb_merge_history(history_rows, player_rows):
                 or db_format.is_anonymous_player_name(name)):
             continue
         try:
-            seen_at = float(raw.get("seen_at", 0) or 0)
+            seen_at = int(float(raw.get("seen_at", 0) or 0))
         except Exception:
             continue
         if seen_at > 0:
@@ -2382,10 +2382,13 @@ def _merge_previous_history(con):
             except Exception:
                 prev_cols = set()
             columns = "ip_port, seen_at, players_online, max_players"
+            source = ("ip_port, CAST(seen_at AS INTEGER),"
+                      " players_online, max_players")
             if "players" in prev_cols:
                 columns += ", players"
+                source += ", players"
             has_synced = "synced" in prev_cols
-            source = columns + (", synced" if has_synced else ", 0")
+            source += ", synced" if has_synced else ", 0"
             # Rows already uploaded are in the shared snapshot too; only
             # carry over local history that has not reached the server yet.
             where = (" WHERE ip_port IN"
@@ -8817,7 +8820,7 @@ class UserLogManager:
                         " ORDER BY seen_at DESC")
                     for row in cur:
                         ip = str(row["ip_port"] or "")
-                        seen_at = float(row["seen_at"] or 0)
+                        seen_at = int(row["seen_at"] or 0)
                         for player in db_format.decode_player_blob(
                                 row["players"]):
                             if player in loaded:
