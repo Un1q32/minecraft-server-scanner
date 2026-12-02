@@ -1132,9 +1132,14 @@ def _migrate_6_to_7(con: sqlite3.Connection) -> bool:
             "        MIN(COALESCE(synced, 0))"
             " FROM server_history"
             " GROUP BY ip_port, CAST(seen_at AS INTEGER)")
+        # The ``servers`` view references server_history, so it must be
+        # dropped before the old table disappears or ALTER TABLE RENAME
+        # fails while trying to rewrite the view. Recreated below.
+        con.execute("DROP VIEW IF EXISTS servers")
         con.execute("DROP TABLE server_history")
         con.execute("ALTER TABLE server_history_v7 RENAME TO server_history")
         init_history_schema(con)
+        ensure_view(con)
         con.execute("PRAGMA user_version=7")
         con.commit()
         try:
