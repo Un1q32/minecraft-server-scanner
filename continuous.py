@@ -69,7 +69,7 @@ import scanner
 DEFAULT_SCAN_DURATION = 300     # per-round time box (matscan: 5 min)
 DEFAULT_SYNC_EVERY = 300        # shared-DB sync cadence
 DEFAULT_WHITELIST_INTERVAL = 0.0  # optional extra gap between whitelist probes
-WHITELIST_IDLE_INTERVAL = 60.0    # poll for new blank rows when none are left
+WHITELIST_IDLE_INTERVAL = 120.0   # poll for new blank rows when none are left
 DEFAULT_RESCAN_EVERY = 2        # normal rounds between rescan rounds
 HIGH_RES_RESCAN_SPACING = 1800  # --high-res: 30 minutes between rescans
 HIGH_RES_PLAYER_SPACING = 300   # --high-res: 5 minutes for servers with players
@@ -1040,11 +1040,11 @@ def run_whitelist_loop(*, interval=DEFAULT_WHITELIST_INTERVAL,
     """Fill missing whitelist verdicts for online servers, slowly.
 
     Servers are processed back-to-back while an account is ready. If every
-    account is in its 10-second Mojang cooldown, the loop waits for the
+    account is in its 20-second Mojang cooldown, the loop waits for the
     earliest one because it cannot know whether the next server is cracked
     until it connects. A cracked server starts no timers, so the following
     server can start immediately. Online-mode contacts also share a global
-    5-second limiter. Only ``online != 0`` rows with an empty whitelist
+    10-second limiter. Only ``online != 0`` rows with an empty whitelist
     column are selected, so offline servers are never whitelist-checked.
     Rate-limited accounts are skipped by the shared account cooldown in
     ``scanner``. ``interval`` is an optional extra gap between probes

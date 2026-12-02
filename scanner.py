@@ -271,10 +271,10 @@ PROXY_TEST_PORT = 443
 # one per account every 10s, and one globally every 5s (Mojang rate-limits by
 # IP as well as account).
 WHITELIST_VERIFY_WORKERS = 20
-MOJANG_ACCOUNT_PROBE_COOLDOWN = 10.0
-MOJANG_GLOBAL_PROBE_COOLDOWN = 5.0
-WHITELIST_ACCOUNT_COOLDOWN = 60
-WHITELIST_ACCOUNT_COOLDOWN_ESCALATED = 300
+MOJANG_ACCOUNT_PROBE_COOLDOWN = 20.0
+MOJANG_GLOBAL_PROBE_COOLDOWN = 10.0
+WHITELIST_ACCOUNT_COOLDOWN = 120
+WHITELIST_ACCOUNT_COOLDOWN_ESCALATED = 600
 MOJANG_RATE_LIMIT_COOLDOWN = 45
 MOJANG_JOIN_RETRIES = 2
 NETWORK_SCAN_WORKERS = 500
@@ -4333,9 +4333,9 @@ def mark_account_rate_limited(account, cooldown=None):
     """Stop using this account for whitelist probes for a cooldown period.
 
     Called when Mojang returns a rate-limit response (403/429). The first
-    hit cools the account for 60 seconds. If the next login after that
-    cooldown is rate-limited again, the account is parked for 5 minutes
-    instead. If the 5-minute state is reached a second time (the third
+    hit cools the account for 120 seconds. If the next login after that
+    cooldown is rate-limited again, the account is parked for 10 minutes
+    instead. If the 10-minute state is reached a second time (the third
     consecutive rate limit), this returns ``"refresh"`` so the caller can
     refresh the token and retry the login once immediately. A non-rate-limited
     probe resets the streak.
@@ -4379,7 +4379,7 @@ def refresh_account_for_immediate_retry(account):
     """Refresh a token and clear its rate-limit cooldown for one retry.
 
     The consecutive-rate-limit streak is kept, so a failed immediate retry
-    stays on the 5-minute tier instead of falling back to 60 seconds.
+    stays on the 10-minute tier instead of falling back to 120 seconds.
     """
     try:
         refreshed = refresh_minecraft_account(account)
@@ -4445,7 +4445,7 @@ def wait_for_whitelist_account(accounts, skip_keys=None, stop_event=None):
 
     Accounts in `skip_keys` (already tried for this server) are ignored.
     An account is ready only when both its rate-limit cooldown and its
-    10-second Mojang timer have expired. While every remaining candidate is
+    20-second Mojang timer have expired. While every remaining candidate is
     cooling, this blocks and sleeps until at least one becomes available;
     the caller cannot know whether the next server is cracked until it
     connects, so it must wait for a usable account either way. Returns []
@@ -5743,7 +5743,7 @@ def _throttle_online_whitelist_probe(account=None):
     """Reserve the next Mojang contact slot for this account and IP.
 
     Cracked/offline probes never call this. Each Mojang contact waits for
-    both timers: 10 seconds per account and 5 seconds globally. The timers
+    both timers: 20 seconds per account and 10 seconds globally. The timers
     are set when the slot is reserved, before the sessionserver request.
     """
     try:
@@ -6385,12 +6385,12 @@ def check_selected_cracked(parent, tree):
     run_cracked_verifier_async(entries, on_update, progress_cb=progress)
 
 def _probe_with_refresh_retry(entry, account, proxy=None):
-    """Probe once, plus a token refresh retry on the second 5-minute limit.
+    """Probe once, plus a token refresh retry on the second 10-minute limit.
 
     Returns ``(result, message, account_used, rate_limited, retried)``.
     The refresh retry is attempted only when ``mark_account_rate_limited``
-    reports the second 5-minute escalation. A failed retry leaves the
-    account on its 5-minute cooldown.
+    reports the second 10-minute escalation. A failed retry leaves the
+    account on its 10-minute cooldown.
     """
     try:
         result, message = _probe_whitelist_entry(
@@ -6478,7 +6478,7 @@ def run_whitelist_verifier_async(entries, account, callback, progress_cb=None, w
     Cracked (offline-mode) servers accept the account-style Login Start
     without Mojang auth, so they run fully parallel with no throttle. Only
     online-mode servers take the Mojang path, which reserves a slot with the
-    10-second per-account and 5-second global Mojang throttles. A Mojang
+    20-second per-account and 10-second global Mojang throttles. A Mojang
     403/429 rate limit is retried with a different stored account; if the
     only account is rate-limited, or a second account is also rate-limited,
     the server keeps its previous verdict.

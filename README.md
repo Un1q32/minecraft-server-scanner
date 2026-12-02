@@ -485,12 +485,12 @@ Runs forever and fills in whitelist verdicts for servers that do not have
 one yet. It selects only rows that are marked online (`online != 0`) and
 whose whitelist column is empty, so offline servers are never probed.
 Servers are processed back-to-back while an account is ready. If every
-account is in its 10-second Mojang cooldown, the loop waits for the
+account is in its 20-second Mojang cooldown, the loop waits for the
 earliest one before starting the next login, because it cannot know whether
 that server is cracked until it connects. A cracked server starts no
 timers, so the following server can start immediately. Online-mode Mojang
-contacts are also limited to one globally every 5 seconds. The timers run
-concurrently, so two accounts produce one online login every 5 seconds.
+contacts are also limited to one globally every 10 seconds. The timers run
+concurrently, so two accounts produce one online login every 10 seconds.
 The shared DB is synced every `--sync-every` seconds (default 300), so
 verdicts from other nodes are downloaded and this node's new verdicts are
 published. `--whitelist-interval` adds an optional extra gap between probes
@@ -498,9 +498,9 @@ published. `--whitelist-interval` adds an optional extra gap between probes
 plus `cryptography` (or `pycryptodome` as the fallback) for authenticated
 login probes.
 
-The account rotation and 60-second rate-limit cooldown from
+The account rotation and 120-second rate-limit cooldown from
 `--recheck-whitelist` apply here too; a second consecutive rate limit after
-the cooldown expires parks the account for 5 minutes. A rate-limited probe
+the cooldown expires parks the account for 10 minutes. A rate-limited probe
 leaves the row blank so it can be tried again later; rows that already have
 any label (including `Unknown`) are not selected. Use `--recheck-whitelist`
 to force a recheck of specific rows, and `--rounds N` to stop after N
@@ -729,9 +729,9 @@ the stored cracked verdict, and the handshake corrects that stored state
 when it disagrees: an offline accept records cracked, while an Encryption
 Request records online-mode. A UUID-less imported account resolves its
 profile and reconnects once before authenticating. Mojang contacts are
-paced to one per account every 10 seconds and one globally every 5 seconds;
+paced to one per account every 20 seconds and one globally every 10 seconds;
 the timers run concurrently, so two accounts give one online login every
-5 seconds. If every account is still cooling, a probe waits for one before
+10 seconds. If every account is still cooling, a probe waits for one before
 starting because the server's mode is unknown until the handshake. A
 cracked result starts no new timers, so the next check can start
 immediately.
@@ -739,11 +739,11 @@ Mojang sessionserver rate limits (HTTP 403 or 429) are detected
 automatically: every 403 is treated as throttling, since Mojang does not
 send a distinguishing message. The probe retries the same server with
 another stored account, and the rate-limited account is not used again for
-60 seconds. If the next login after that wait is rate-limited again, the
-account is parked for 5 minutes. If an account is rate-limited again after
-a 5-minute cooldown, the probe refreshes its token and immediately retries
+120 seconds. If the next login after that wait is rate-limited again, the
+account is parked for 10 minutes. If an account is rate-limited again after
+a 10-minute cooldown, the probe refreshes its token and immediately retries
 the login once, bypassing the normal Mojang contact timers for that retry.
-If the retry is also rate-limited, the account stays on the 5-minute timer.
+If the retry is also rate-limited, the account stays on the 10-minute timer.
 If every stored account is cooling down, the recheck sleeps until one is
 available again instead of skipping or failing the remaining servers. A 401
 is still treated as a token problem. If only one account exists, or a second
