@@ -218,6 +218,11 @@ needs `players_online`, never the names, and the server rows still carry
 only changes when a client runs an explicit cracked or whitelist login
 probe; ordinary re-sights never overwrite it.
 
+The server also records the number of servers currently marked online
+(`online != 0`) and the total server count in `server_online_history` once
+per hour. Change the interval with `--online-sample-every SECS` (0 disables);
+the web viewer's **Online / hour** tab graphs these samples.
+
 Full downloads use `GET /api/db`: the server makes a consistent compact
 snapshot with `VACUUM INTO` and streams the SQLite file itself, compressed
 with zstd when available (Python 3.14+ `compression.zstd` or a `zstd` CLI),
@@ -772,6 +777,13 @@ drawn as zero, and hovering a bar shows its exact count. It uses the same
 durable `first_seen` value as the table, so discovery counts stay accurate
 even after the four-day activity history is pruned.
 
+The **Online / hour** tab graphs the shared server's hourly snapshots of
+how many known servers were marked online and the total server count. It
+shows the latest, peak, and average counts; hover a point for its local
+time and exact numbers. A local scanner database has no samples until it is
+downloaded from a shared server that records them (for example with
+`mcscan.py --download-db`).
+
 The page loads the database into `webui/static/core.wasm`, a small
 Emscripten/SQLite build, so filtering, sorting and formatting run in the
 browser. A 120k-row database opens in roughly 100-170 ms and sorts in roughly
@@ -906,12 +918,13 @@ Both local and shared databases have one history table: `server_history`
 (one row per sighting, including its roster blob). Format 8 stores a compact
 `server_id` there; `server_ids` maps each `ip_port` to its id once.
 `server_first_seen` keeps the real discovery time permanently, independent
-of the 4-day activity window. Only the last 4 days are retained, except
-each server's first and newest sighting (for last-seen dates and fallback
-first-seen values); the ever-seen names stay on
-`server_state.players_ever`. If a server was marked offline and comes back
-with a different MOTD, its `server_first_seen` value is replaced with the
-return time.
+of the 4-day activity window. `server_online_history` stores the shared
+server's hourly online/total server counts for the viewer graph. Only the
+last 4 days are retained, except each server's first and newest sighting
+(for last-seen dates and fallback first-seen values); the ever-seen names
+stay on `server_state.players_ever`. If a server was marked offline and
+comes back with a different MOTD, its `server_first_seen` value is replaced
+with the return time.
 `mcscan.py --prune-activity` removes the >4-day rows and also thins points
 that are closer than the rescan resolution (5 minutes for sightings with
 players, 30 minutes for empty ones), then vacuums the file. The shared

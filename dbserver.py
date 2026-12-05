@@ -1235,6 +1235,79 @@ def dedupe_database(db_path):
     return stats
 
 
+ONLINE_SAMPLE_INTERVAL = 3600
+
+
+def record_online_sample(db_path, now=None, interval=ONLINE_SAMPLE_INTERVAL):
+    """Store one online/total server count for the current interval bucket."""
+    stamp = int(time.time() if now is None else now)
+    interval = max(1, int(interval))
+    bucket = stamp - (stamp % interval)
+    with _db_lock:
+        con = db_connect(db_path)
+        try:
+            total = int(con.execute(
+                "SELECT COUNT(*) FROM server_state").fetchone()[0] or 0)
+            online = int(con.execute(
+                "SELECT COUNT(*) FROM server_state"
+                " WHERE COALESCE(online, 1) != 0").fetchone()[0] or 0)
+            con.execute(
+                "INSERT INTO server_online_history"
+                " (sampled_at, online, total) VALUES (?, ?, ?)"
+                " ON CONFLICT(sampled_at) DO UPDATE SET"
+                " online=excluded.online, total=excluded.total",
+                (bucket, online, total))
+            con.commit()
+            return bucket, online, total
+        finally:
+            con.close()
+
+
+class OnlineSampler:
+    """Record the shared DB's online-server count once per interval."""
+
+    def __init__(self, db_path, interval=ONLINE_SAMPLE_INTERVAL, writer=None):
+        self.db_path = db_path
+        self.interval = max(1.0, float(interval))
+        self.writer = writer
+        self._stop = threading.Event()
+        self._thread = None
+
+    def start(self):
+        self._thread = threading.Thread(
+            target=self._run, name="db-online-sampler", daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        if self._thread is not None:
+            try:
+                self._thread.join(timeout=5.0)
+            except Exception:
+                pass
+            self._thread = None
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                bucket, online, total = record_online_sample(
+                    self.db_path, interval=self.interval)
+                stamp = time.strftime("%Y-%m-%d %H:%M",
+                                      time.gmtime(bucket))
+                print(f"online sample: {online}/{total} at {stamp} UTC",
+                      flush=True)
+                if self.writer is not None:
+                    self.writer.notify()
+            except Exception as exc:
+                print(f"online sample failed: {exc}", file=sys.stderr,
+                      flush=True)
+            delay = self.interval - (time.time() % self.interval)
+            if delay <= 0.2:
+                delay = self.interval
+            if self._stop.wait(delay):
+                break
+
+
 class PortDeduper:
     """Keep the shared DB compact without blocking request handlers forever."""
 
@@ -2076,6 +2149,10 @@ def main(argv=None):
     ap.add_argument("--dedupe-every", type=float, default=900.0, metavar="SECS",
                     help="merge duplicate ports in the background every SECS "
                          "seconds (0 disables; default: 900)")
+    ap.add_argument("--online-sample-every", type=float, default=3600.0,
+                    metavar="SECS",
+                    help="record the online/total server count every SECS "
+                         "seconds (0 disables; default: 3600)")
     args = ap.parse_args(argv)
 
     try:
@@ -2178,6 +2255,12 @@ def main(argv=None):
         deduper = PortDeduper(server.db_path, args.dedupe_every, writer)
         deduper.start()
         print(f"Port dedupe: every {args.dedupe_every:.0f}s")
+    sampler = None
+    if args.online_sample_every > 0:
+        sampler = OnlineSampler(server.db_path, args.online_sample_every,
+                                writer)
+        sampler.start()
+        print(f"Online sampling: every {args.online_sample_every:.0f}s")
     if scheme == "http":
         print("NOTE: plain HTTP -- clients auth with HMAC so the token itself "
               "is never sent in cleartext, but drop cert.pem + privkey.pem in "
@@ -2188,6 +2271,8 @@ def main(argv=None):
     except KeyboardInterrupt:
         pass
     finally:
+        if sampler is not None:
+            sampler.stop()
         if deduper is not None:
             deduper.stop()
         if writer is not None:

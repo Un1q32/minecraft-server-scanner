@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "18";
+const ASSET_VERSION = "19";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -78,12 +78,20 @@ const tableView = document.getElementById("tableView");
 const dailyView = document.getElementById("dailyView");
 const tableViewTab = document.getElementById("tableViewTab");
 const dailyViewTab = document.getElementById("dailyViewTab");
+const onlineViewTab = document.getElementById("onlineViewTab");
 const dailyChart = document.getElementById("dailyChart");
 const dailyTip = document.getElementById("dailyTip");
 const dailyEmpty = document.getElementById("dailyEmpty");
 const dailyTitle = document.getElementById("dailyTitle");
 const dailySubtitle = document.getElementById("dailySubtitle");
 const dailyStats = document.getElementById("dailyStats");
+const onlineView = document.getElementById("onlineView");
+const onlineChart = document.getElementById("onlineChart");
+const onlineTip = document.getElementById("onlineTip");
+const onlineEmpty = document.getElementById("onlineEmpty");
+const onlineTitle = document.getElementById("onlineTitle");
+const onlineSubtitle = document.getElementById("onlineSubtitle");
+const onlineStats = document.getElementById("onlineStats");
 const offlineToggle = showOfflineEl ? showOfflineEl.closest(".toggle") : null;
 
 const CHART_COLORS = [
@@ -114,6 +122,9 @@ let currentView = "table";
 let dailyData = null;
 let dailyGeom = null;
 let dailyRenderPending = false;
+let onlineData = null;
+let onlineGeom = null;
+let onlineRenderPending = false;
 
 // ------------------------------------------------------------------ helpers
 
@@ -1169,9 +1180,10 @@ function niceTick(value) {
   const nice = unit <= 1 ? 1
     : unit <= 2 ? 2
     : unit <= 2.5 ? 2.5
+    : unit <= 3 ? 3
     : unit <= 5 ? 5
     : 10;
-  return Math.max(1, nice * power);
+  return Math.max(1, Math.round(nice * power));
 }
 
 function drawDailyChart() {
@@ -1309,13 +1321,17 @@ function showDailyTip(index, clientX, clientY) {
   dailyTip.style.top = `${y}px`;
 }
 
-function addDailyStat(label, value) {
+function addStat(container, label, value) {
   const span = document.createElement("span");
   span.append(`${label}: `);
   const strong = document.createElement("b");
   strong.textContent = value;
   span.appendChild(strong);
-  dailyStats.appendChild(span);
+  container.appendChild(span);
+}
+
+function addDailyStat(label, value) {
+  addStat(dailyStats, label, value);
 }
 
 function renderDaily() {
@@ -1386,29 +1402,326 @@ function loadDaily(prefix = "") {
             `${dailyDateLabel(points[points.length - 1].day, true)}`);
 }
 
-function setView(view) {
-  const daily = view === "daily";
-  if (currentView === (daily ? "daily" : "table")) {
+// -------------------------------------------------------------- online graph
+
+function buildOnlinePoints(points) {
+  if (!Array.isArray(points)) {
+    return [];
+  }
+  const byTime = new Map();
+  for (const raw of points) {
+    const t = Number(raw.t) || 0;
+    if (t <= 0) {
+      continue;
+    }
+    byTime.set(t, {
+      t,
+      online: Math.max(0, Number(raw.o) || 0),
+      total: Math.max(0, Number(raw.n) || 0),
+    });
+  }
+  return Array.from(byTime.values()).sort((a, b) => a.t - b.t);
+}
+
+function drawOnlineChart() {
+  const points = (onlineData && onlineData.points) || [];
+  const hover = onlineGeom ? onlineGeom.hover : -1;
+  if (!points.length) {
+    onlineGeom = null;
+    onlineChart.hidden = true;
+    onlineEmpty.hidden = false;
+    onlineEmpty.textContent = "No hourly online samples recorded yet.";
     return;
   }
-  currentView = daily ? "daily" : "table";
-  tableView.hidden = daily;
-  dailyView.hidden = !daily;
-  tableViewTab.classList.toggle("active", !daily);
-  dailyViewTab.classList.toggle("active", daily);
-  tableViewTab.setAttribute("aria-selected", String(!daily));
-  dailyViewTab.setAttribute("aria-selected", String(daily));
-  searchInput.hidden = daily;
-  copyBtn.hidden = daily;
+  onlineChart.hidden = false;
+  onlineEmpty.hidden = true;
+
+  const { ctx, w, h, text } = chartSetup(onlineChart, 320);
+  const left = 64;
+  const right = 14;
+  const top = 18;
+  const bottom = 30;
+  const pw = Math.max(1, w - left - right);
+  const ph = Math.max(1, h - top - bottom);
+  let peakRaw = 0;
+  for (const point of points) {
+    peakRaw = Math.max(peakRaw, point.online);
+  }
+  let steps;
+  let peak;
+  if (peakRaw <= 5) {
+    steps = Math.max(1, Math.round(peakRaw));
+    peak = steps;
+  } else {
+    steps = 5;
+    peak = Math.max(1, Math.round(niceTick(peakRaw / steps) * steps));
+  }
+  const mid = "rgba(128,128,128,0.4)";
+
+  ctx.font = "11px ui-monospace, monospace";
+  ctx.textBaseline = "middle";
+  for (let g = 0; g <= steps; g += 1) {
+    const value = (peak * g) / steps;
+    const y = top + ph - (ph * g) / steps;
+    ctx.strokeStyle = mid;
+    ctx.globalAlpha = g === 0 ? 0.8 : 0.45;
+    ctx.beginPath();
+    ctx.moveTo(left, y + 0.5);
+    ctx.lineTo(left + pw, y + 0.5);
+    ctx.stroke();
+    ctx.globalAlpha = 0.75;
+    ctx.fillStyle = text;
+    ctx.textAlign = "right";
+    const label = Number.isInteger(value)
+      ? value.toLocaleString()
+      : value.toFixed(1);
+    ctx.fillText(label, left - 5, y);
+  }
+  ctx.globalAlpha = 1;
+
+  const firstTime = points[0].t;
+  const lastTime = points[points.length - 1].t;
+  let t0 = firstTime;
+  let t1 = lastTime;
+  if (t1 <= t0) {
+    t0 -= 1800;
+    t1 += 1800;
+  }
+  const span = Math.max(1, t1 - t0);
+  const xAt = (t) => left + (((t - t0) / span) * pw);
+  const yAt = (value) => top + ph - Math.min(1, value / peak) * ph;
+  const base = top + ph;
+
+  if (points.length > 1) {
+    ctx.beginPath();
+    ctx.moveTo(xAt(firstTime), base);
+    for (const point of points) {
+      ctx.lineTo(xAt(point.t), yAt(point.online));
+    }
+    ctx.lineTo(xAt(lastTime), base);
+    ctx.closePath();
+    ctx.fillStyle = CHART_COLORS[0];
+    ctx.globalAlpha = 0.15;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+
+  ctx.beginPath();
+  ctx.moveTo(xAt(points[0].t), yAt(points[0].online));
+  for (let i = 1; i < points.length; i += 1) {
+    ctx.lineTo(xAt(points[i].t), yAt(points[i].online));
+  }
+  ctx.strokeStyle = CHART_COLORS[0];
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  if (points.length <= 300) {
+    ctx.fillStyle = CHART_COLORS[0];
+    for (const point of points) {
+      ctx.beginPath();
+      ctx.arc(xAt(point.t), yAt(point.online), 1.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  if (hover >= 0 && hover < points.length) {
+    const point = points[hover];
+    const x = xAt(point.t);
+    ctx.strokeStyle = text;
+    ctx.globalAlpha = 0.35;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, top);
+    ctx.lineTo(x, base);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = CHART_COLORS[2];
+    ctx.beginPath();
+    ctx.arc(x, yAt(point.online), 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tickCount = Math.max(2, Math.min(5, Math.floor(pw / 120) + 1));
+  ctx.fillStyle = text;
+  ctx.globalAlpha = 0.7;
+  ctx.textBaseline = "alphabetic";
+  for (let i = 0; i < tickCount; i += 1) {
+    const fraction = tickCount === 1 ? 0.5 : i / (tickCount - 1);
+    const t = t0 + span * fraction;
+    let align = "center";
+    let x = left + pw * fraction;
+    if (i === 0) {
+      align = "left";
+      x = left;
+    } else if (i === tickCount - 1) {
+      align = "right";
+      x = left + pw;
+    }
+    ctx.textAlign = align;
+    ctx.fillText(chartTime(t), x, h - 9);
+  }
+  ctx.globalAlpha = 1;
+
+  onlineGeom = { left, top, pw, ph, t0, span, points, hover };
+}
+
+function scheduleOnlineRender() {
+  if (onlineRenderPending) {
+    return;
+  }
+  onlineRenderPending = true;
+  requestAnimationFrame(() => {
+    onlineRenderPending = false;
+    if (currentView === "online") {
+      drawOnlineChart();
+    }
+  });
+}
+
+function onlineIndexAt(clientX) {
+  if (!onlineGeom) {
+    return -1;
+  }
+  const rect = onlineChart.getBoundingClientRect();
+  const x = clientX - rect.left;
+  if (x < onlineGeom.left || x > onlineGeom.left + onlineGeom.pw) {
+    return -1;
+  }
+  const target = onlineGeom.t0 +
+    ((x - onlineGeom.left) / onlineGeom.pw) * onlineGeom.span;
+  let best = -1;
+  let bestDistance = Infinity;
+  for (let i = 0; i < onlineGeom.points.length; i += 1) {
+    const distance = Math.abs(onlineGeom.points[i].t - target);
+    if (distance < bestDistance) {
+      best = i;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+function showOnlineTip(index, clientX, clientY) {
+  if (!onlineGeom || index < 0 || index >= onlineGeom.points.length) {
+    onlineTip.hidden = true;
+    return;
+  }
+  const point = onlineGeom.points[index];
+  onlineTip.textContent =
+    `${chartTime(point.t)} — ${point.online.toLocaleString()} online` +
+    (point.total ? ` of ${point.total.toLocaleString()}` : "");
+  onlineTip.hidden = false;
+  const rect = onlineChart.parentElement.getBoundingClientRect();
+  const width = onlineTip.offsetWidth || 180;
+  const x = Math.max(4, Math.min(rect.width - width - 4,
+                                  clientX - rect.left + 10));
+  const y = Math.max(4, clientY - rect.top - 28);
+  onlineTip.style.left = `${x}px`;
+  onlineTip.style.top = `${y}px`;
+}
+
+function renderOnline() {
+  if (!onlineData) {
+    return;
+  }
+  const points = onlineData.points;
+  onlineStats.replaceChildren();
+  onlineSubtitle.textContent = points.length
+    ? `${plural(points.length, "hourly sample")} · latest ` +
+      chartTime(points[points.length - 1].t)
+    : "";
+  if (points.length) {
+    let peak = points[0];
+    let sum = 0;
+    for (const point of points) {
+      if (point.online > peak.online) {
+        peak = point;
+      }
+      sum += point.online;
+    }
+    const latest = points[points.length - 1];
+    const percent = latest.total > 0
+      ? ` (${((latest.online / latest.total) * 100).toFixed(1)}%)`
+      : "";
+    addStat(onlineStats, "Latest",
+            `${latest.online.toLocaleString()} / ` +
+            `${latest.total.toLocaleString()}${percent}`);
+    addStat(onlineStats, "Peak",
+            `${peak.online.toLocaleString()} at ${chartTime(peak.t)}`);
+    addStat(onlineStats, "Average",
+            (sum / points.length).toLocaleString(undefined, {
+              maximumFractionDigits: 0,
+            }));
+    addStat(onlineStats, "Samples", points.length.toLocaleString());
+  }
+  onlineTitle.textContent = "SERVERS ONLINE PER HOUR";
+  drawOnlineChart();
+}
+
+function loadOnline(prefix = "") {
+  if (!mc) {
+    return;
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(mc.onlineHistory());
+  } catch (error) {
+    parsed = null;
+  }
+  if (!parsed || !Array.isArray(parsed.points)) {
+    parsed = { points: [] };
+  }
+  const points = buildOnlinePoints(parsed.points);
+  onlineData = { points };
+  onlineTip.hidden = true;
+  renderOnline();
+  if (!points.length) {
+    setStatus(`${prefix}No hourly online samples recorded yet.`);
+    return;
+  }
+  const latest = points[points.length - 1];
+  setStatus(`${prefix}${plural(points.length, "online sample")} | ` +
+            `latest ${latest.online.toLocaleString()} / ` +
+            `${latest.total.toLocaleString()} online | ` +
+            `${chartTime(points[0].t)} – ${chartTime(latest.t)}`);
+}
+
+function setView(view) {
+  const target = view === "daily" ? "daily"
+    : view === "online" ? "online"
+    : "table";
+  if (currentView === target) {
+    return;
+  }
+  currentView = target;
+  const graph = target !== "table";
+  tableView.hidden = graph;
+  dailyView.hidden = target !== "daily";
+  onlineView.hidden = target !== "online";
+  tableViewTab.classList.toggle("active", target === "table");
+  dailyViewTab.classList.toggle("active", target === "daily");
+  onlineViewTab.classList.toggle("active", target === "online");
+  tableViewTab.setAttribute("aria-selected", String(target === "table"));
+  dailyViewTab.setAttribute("aria-selected", String(target === "daily"));
+  onlineViewTab.setAttribute("aria-selected", String(target === "online"));
+  searchInput.hidden = graph;
+  copyBtn.hidden = graph;
   if (offlineToggle) {
-    offlineToggle.hidden = daily;
+    offlineToggle.hidden = graph;
   }
   dailyTip.hidden = true;
-  if (daily) {
+  onlineTip.hidden = true;
+  if (target === "daily") {
     if (mc) {
       loadDaily();
     } else {
       dailySubtitle.textContent = "Loading database…";
+    }
+  } else if (target === "online") {
+    if (mc) {
+      loadOnline();
+    } else {
+      onlineSubtitle.textContent = "Loading database…";
     }
   } else {
     setStatus(`${rowCount} of ${totalCount} servers`);
@@ -1418,6 +1731,7 @@ function setView(view) {
 
 tableViewTab.addEventListener("click", () => setView("table"));
 dailyViewTab.addEventListener("click", () => setView("daily"));
+onlineViewTab.addEventListener("click", () => setView("online"));
 
 dailyChart.addEventListener("mousemove", (event) => {
   if (!dailyGeom) {
@@ -1447,11 +1761,47 @@ dailyChart.addEventListener("mouseleave", () => {
   }
 });
 
+onlineChart.addEventListener("mousemove", (event) => {
+  if (!onlineGeom) {
+    return;
+  }
+  const index = onlineIndexAt(event.clientX);
+  if (index === onlineGeom.hover) {
+    if (index >= 0) {
+      showOnlineTip(index, event.clientX, event.clientY);
+    }
+    return;
+  }
+  onlineGeom.hover = index;
+  scheduleOnlineRender();
+  if (index >= 0) {
+    showOnlineTip(index, event.clientX, event.clientY);
+  } else {
+    onlineTip.hidden = true;
+  }
+});
+
+onlineChart.addEventListener("mouseleave", () => {
+  onlineTip.hidden = true;
+  if (onlineGeom && onlineGeom.hover >= 0) {
+    onlineGeom.hover = -1;
+    scheduleOnlineRender();
+  }
+});
+
 new ResizeObserver(() => {
   if (currentView === "daily") {
     scheduleDailyRender();
+  } else if (currentView === "online") {
+    scheduleOnlineRender();
   }
 }).observe(dailyView);
+
+new ResizeObserver(() => {
+  if (currentView === "online") {
+    scheduleOnlineRender();
+  }
+}).observe(onlineView);
 
 // ------------------------------------------------------------------- table
 
@@ -1833,6 +2183,8 @@ async function refreshDatabase() {
     applySearch("Reloaded: ");
     if (currentView === "daily") {
       loadDaily("Reloaded: ");
+    } else if (currentView === "online") {
+      loadOnline("Reloaded: ");
     }
   } catch (error) {
     setStatus(`Refresh failed: ${String(error)}`);
@@ -1909,6 +2261,7 @@ async function boot() {
       detail: core.cwrap("mc_detail", "string", ["number"]),
       history: core.cwrap("mc_history", "string", ["string"]),
       dailyNew: core.cwrap("mc_daily_new", "string", []),
+      onlineHistory: core.cwrap("mc_online_history", "string", []),
       ip: core.cwrap("mc_ip", "string", ["number"]),
     };
 
@@ -1922,6 +2275,8 @@ async function boot() {
     setStatus(`${totalCount} servers | loaded in ${mc.loadMs()} ms`);
     if (currentView === "daily") {
       loadDaily();
+    } else if (currentView === "online") {
+      loadOnline();
     }
     // Only focus the search box on devices with a real pointer. Programmatic
     // focus on a phone can raise the keyboard before the user asks for it.

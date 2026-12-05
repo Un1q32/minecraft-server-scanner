@@ -13,6 +13,8 @@
               role="tab" aria-selected="true">Servers</button>
       <button id="dailyViewTab" class="viewTab" type="button"
               role="tab" aria-selected="false">New / day</button>
+      <button id="onlineViewTab" class="viewTab" type="button"
+              role="tab" aria-selected="false">Online / hour</button>
     </nav>
     <input id="search" type="text" spellcheck="false" autocomplete="off"
            placeholder="Search…  e.g. motd:anarchy players&gt;=10 seen&lt;7d -cracked:yes">
@@ -74,8 +76,27 @@
     </div>
   </main>
 
-  <script src="core.js?v=18"></script>
+  <main id="onlineView" class="dailyView" hidden>
+    <div class="dailyInner">
+      <div class="dailyHead">
+        <div>
+          <div id="onlineTitle" class="dailyTitle">SERVERS ONLINE PER HOUR</div>
+          <div id="onlineSubtitle" class="dailySubtitle"></div>
+        </div>
+        <span class="chartHelp">Local time · hover for details</span>
+      </div>
+      <div class="dailyCanvasWrap">
+        <canvas id="onlineChart" class="dailyChart"
+                aria-label="Online servers over time"></canvas>
+        <div id="onlineTip" class="dailyTip" hidden></div>
+        <div id="onlineEmpty" class="dailyEmpty" hidden></div>
+      </div>
+      <div id="onlineStats" class="dailyStats"></div>
+    </div>
+  </main>
+
+  <script src="core.js?v=19"></script>
   <script src="fzstd.js?v=12"></script>
-  <script src="app.js?v=18"></script>
+  <script src="app.js?v=19"></script>
 </body>
 </html>

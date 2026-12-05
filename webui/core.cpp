@@ -1230,6 +1230,38 @@ std::string daily_new_text() {
     return out;
 }
 
+// Hourly online/total counts recorded by the shared DB server.
+std::string online_history_text() {
+    std::string out = "{\"points\":[";
+    bool first = true;
+    if (g_db && table_exists("server_online_history")) {
+        sqlite3_stmt *stmt = nullptr;
+        const char *sql =
+            "SELECT sampled_at, online, total FROM ("
+            "  SELECT sampled_at, online, total FROM server_online_history"
+            "  ORDER BY sampled_at DESC LIMIT 20000"
+            ") ORDER BY sampled_at ASC";
+        if (sqlite3_prepare_v2(g_db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                if (!first) {
+                    out += ',';
+                }
+                first = false;
+                out += "{\"t\":";
+                out += number_json(sqlite3_column_double(stmt, 0));
+                out += ",\"o\":";
+                out += std::to_string(sqlite3_column_int64(stmt, 1));
+                out += ",\"n\":";
+                out += std::to_string(sqlite3_column_int64(stmt, 2));
+                out += '}';
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+    out += "]}";
+    return out;
+}
+
 std::string detail_text(const Row &row) {
     std::string out;
     out.reserve(512);
@@ -1480,6 +1512,12 @@ const char *mc_history(const char *ip) {
 EMSCRIPTEN_KEEPALIVE
 const char *mc_daily_new(void) {
     g_scratch = daily_new_text();
+    return g_scratch.c_str();
+}
+
+EMSCRIPTEN_KEEPALIVE
+const char *mc_online_history(void) {
+    g_scratch = online_history_text();
     return g_scratch.c_str();
 }
 

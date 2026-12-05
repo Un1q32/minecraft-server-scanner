@@ -26,6 +26,8 @@ date; the ``servers`` view prefers the side-table value and falls back to
 the oldest surviving sighting for rows created before the table existed.
 If a server was marked offline and later returns with a different MOTD, its
 stored first-seen date is replaced with that return time.
+``server_online_history`` stores the shared server's hourly online/total
+server counts for the web viewer graph.
 
 SQLite's ``PRAGMA user_version`` marks the format.  Only the current format
 is accepted; older databases are rejected instead of converted.
@@ -44,6 +46,7 @@ STATE_TABLE = "server_state"
 SERVER_VIEW = "servers"
 SERVER_IDS_TABLE = "server_ids"
 FIRST_SEEN_TABLE = "server_first_seen"
+ONLINE_HISTORY_TABLE = "server_online_history"
 
 SERVER_IDS_SCHEMA = (
     "CREATE TABLE IF NOT EXISTS server_ids ("
@@ -59,6 +62,17 @@ SERVER_FIRST_SEEN_SCHEMA = (
     "CREATE TABLE IF NOT EXISTS server_first_seen ("
     " server_id INTEGER PRIMARY KEY,"
     " first_seen INTEGER NOT NULL"
+    ")"
+)
+
+# Hourly shared-DB online counts.  A row is stored per hour bucket, so a
+# restart within the same hour refreshes that bucket instead of duplicating
+# it.  The web viewer graphs these samples.
+SERVER_ONLINE_HISTORY_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS server_online_history ("
+    " sampled_at INTEGER PRIMARY KEY,"
+    " online INTEGER NOT NULL,"
+    " total INTEGER NOT NULL"
     ")"
 )
 
@@ -128,6 +142,7 @@ def init_history_schema(con: sqlite3.Connection):
     """Create the current per-sighting tables and indexes."""
     con.execute(SERVER_IDS_SCHEMA)
     con.execute(SERVER_FIRST_SEEN_SCHEMA)
+    con.execute(SERVER_ONLINE_HISTORY_SCHEMA)
     for statement in HISTORY_TABLES:
         con.execute(statement)
     if object_type(con, STATE_TABLE) == "table":
