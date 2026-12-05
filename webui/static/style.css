@@ -386,19 +386,6 @@ body.resizing * {
   border-top: 0;
 }
 
-.dailyStats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 22px;
-  margin-top: 8px;
-  font-size: 11px;
-  opacity: 0.8;
-}
-
-.dailyStats b {
-  font-weight: bold;
-}
-
 /* ---------------------------------------------------------- narrow screens */
 @media (max-width: 800px) {
   .toolbar {

@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "21";
+const ASSET_VERSION = "22";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -88,7 +88,6 @@ const onlineChart = document.getElementById("onlineChart");
 const onlineTip = document.getElementById("onlineTip");
 const onlineEmpty = document.getElementById("onlineEmpty");
 const onlineTitle = document.getElementById("onlineTitle");
-const onlineStats = document.getElementById("onlineStats");
 const offlineToggle = showOfflineEl ? showOfflineEl.closest(".toggle") : null;
 
 const CHART_COLORS = [
@@ -1356,15 +1355,6 @@ function showDailyTip(index, clientX, clientY) {
   dailyTip.style.top = `${y}px`;
 }
 
-function addStat(container, label, value) {
-  const span = document.createElement("span");
-  span.append(`${label}: `);
-  const strong = document.createElement("b");
-  strong.textContent = value;
-  span.appendChild(strong);
-  container.appendChild(span);
-}
-
 function renderDaily() {
   if (!dailyData) {
     return;
@@ -1626,32 +1616,6 @@ function showOnlineTip(index, clientX, clientY) {
 function renderOnline() {
   if (!onlineData) {
     return;
-  }
-  const points = onlineData.points;
-  onlineStats.replaceChildren();
-  if (points.length) {
-    let peak = points[0];
-    let sum = 0;
-    for (const point of points) {
-      if (point.online > peak.online) {
-        peak = point;
-      }
-      sum += point.online;
-    }
-    const latest = points[points.length - 1];
-    const percent = latest.total > 0
-      ? ` (${((latest.online / latest.total) * 100).toFixed(1)}%)`
-      : "";
-    addStat(onlineStats, "Latest",
-            `${latest.online.toLocaleString()} / ` +
-            `${latest.total.toLocaleString()}${percent}`);
-    addStat(onlineStats, "Peak",
-            `${peak.online.toLocaleString()} at ${chartTime(peak.t)}`);
-    addStat(onlineStats, "Average",
-            (sum / points.length).toLocaleString(undefined, {
-              maximumFractionDigits: 0,
-            }));
-    addStat(onlineStats, "Samples", points.length.toLocaleString());
   }
   onlineTitle.textContent = "SERVERS ONLINE PER HOUR";
   drawOnlineChart();
