@@ -129,12 +129,15 @@ The result table has a CRACKED column. The status ping seeds a likely verdict fo
   because the same names repeat across sightings and the sample is often
   partial. This is what the viewers graph. Sightings older than 4 days are
   pruned automatically, keeping each server's first and newest sighting so
-  first-seen dates, the daily discovery graph, last-seen dates, and rescan
-  tiers keep working; the ever-seen name list (`players_ever`) is kept
-  forever. Sync sends the derived first/last endpoints rather than every
-  sighting, and the shared DB merges those endpoints into its own history;
-  `--download-db` keeps the local history for servers that still exist.
-  Databases from older formats are rejected, not converted.
+  last-seen dates and rescan tiers keep working; the real discovery date
+  lives in the durable `server_first_seen` side table and never expires.
+  If a server is marked offline and later returns with a different MOTD, its
+  discovery date is reset to that return time. The ever-seen name list
+  (`players_ever`) is kept forever. Sync sends the derived first/last
+  endpoints rather than every sighting, and the shared DB merges those
+  endpoints into its own history; `--download-db` keeps the local history
+  for servers that still exist. Databases from older formats are rejected,
+  not converted.
 - The Servers tab browses that history (search, rescan, copy, export, add to
   Saved/Ignore/Monitor, delete). Search also matches player names, so you
   can find every server a player has been seen on.
@@ -766,9 +769,8 @@ of data; use the mouse wheel to zoom, drag to pan, and double-click or
 The **New / day** tab graphs how many servers were first seen on each UTC
 day, with total, peak, average, and first/latest dates. Missing days are
 drawn as zero, and hovering a bar shows its exact count. It uses the same
-`first_seen` value as the table; the scanner keeps each server's first
-sighting when pruning, so future discovery counts stay accurate even
-though older history may already have been pruned.
+durable `first_seen` value as the table, so discovery counts stay accurate
+even after the four-day activity history is pruned.
 
 The page loads the database into `webui/static/core.wasm`, a small
 Emscripten/SQLite build, so filtering, sorting and formatting run in the
@@ -883,10 +885,12 @@ SQLite checkpoint can still make a main-file/WAL pair inconsistent.
 `PRAGMA user_version=8`.
 
 `server_history` stores a compact integer `server_id` plus `seen_at` as
-integer epoch seconds. `server_ids` maps each `ip_port` to its id once; the
-`servers` view joins through it so `first_seen`, `last_seen`, and `ip_port`
-stay unchanged. Each history row carries its sampled `players` blob:
-activity names separated by `\x1f`, sorted, deduplicated, capped at 500.
+integer epoch seconds. `server_ids` maps each `ip_port` to its id once, and
+`server_first_seen` stores the durable discovery time for each `server_id`.
+The `servers` view prefers that stored value, falling back to the oldest
+surviving history row, so `first_seen`, `last_seen`, and `ip_port` stay
+available. Each history row carries its sampled `players` blob: activity
+names separated by `\x1f`, sorted, deduplicated, capped at 500.
 
 Old database formats are not converted. A database whose
 `PRAGMA user_version` is not 8 is rejected at startup, and sync/download
@@ -900,10 +904,14 @@ Empty `players_now` and `players_ever` lists are stored as `NULL`.
 
 Both local and shared databases have one history table: `server_history`
 (one row per sighting, including its roster blob). Format 8 stores a compact
-`server_id` there; `server_ids` maps each `ip_port` to its id once. Only the
-last 4 days are retained, except each server's first and newest sighting
-(for first/last-seen dates and the daily discovery graph); the ever-seen
-names stay on `server_state.players_ever`.
+`server_id` there; `server_ids` maps each `ip_port` to its id once.
+`server_first_seen` keeps the real discovery time permanently, independent
+of the 4-day activity window. Only the last 4 days are retained, except
+each server's first and newest sighting (for last-seen dates and fallback
+first-seen values); the ever-seen names stay on
+`server_state.players_ever`. If a server was marked offline and comes back
+with a different MOTD, its `server_first_seen` value is replaced with the
+return time.
 `mcscan.py --prune-activity` removes the >4-day rows and also thins points
 that are closer than the rescan resolution (5 minutes for sightings with
 players, 30 minutes for empty ones), then vacuums the file. The shared

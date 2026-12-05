@@ -726,6 +726,10 @@ def init_server_db():
                             " (SELECT server_id FROM server_ids"
                             "  WHERE ip_port=?)", drop)
                         con.executemany(
+                            "DELETE FROM server_first_seen WHERE server_id IN"
+                            " (SELECT server_id FROM server_ids"
+                            "  WHERE ip_port=?)", drop)
+                        con.executemany(
                             "DELETE FROM server_ids WHERE ip_port=?", drop)
                     con.execute(
                         "INSERT OR REPLACE INTO db_meta (key, value)"
@@ -845,9 +849,10 @@ def _record_server_result_locked(con, result, source, now):
     has_sample = source != "minescan"
     cur = con.execute(
         "SELECT times_seen, cracked, whitelist, last_source,"
-        " players_now, players_ever FROM server_state"
+        " players_now, players_ever, motd, online FROM server_state"
         " WHERE ip_port=?", (ip_port,))
     row = cur.fetchone()
+    reset_first_seen = False
     if row is None:
         con.execute(
             "INSERT INTO server_state (ip_port, host, port, motd,"
@@ -862,11 +867,21 @@ def _record_server_result_locked(con, result, source, now):
         )
     else:
         (times_seen, old_cracked, old_whitelist,
-         old_source, old_now, old_ever) = row
+         old_source, old_now, old_ever, old_motd, old_online) = row
         try:
             times_seen = int(times_seen or 0) + 1
         except Exception:
             times_seen = 1
+        try:
+            old_online = (1 if old_online is None
+                          else (0 if int(old_online) == 0 else 1))
+        except Exception:
+            old_online = 1
+        # A failed scan marks a server offline but keeps its last MOTD.
+        # If it returns with a different MOTD, treat it as newly discovered;
+        # a plain MOTD edit on an already-online server does not reset it.
+        reset_first_seen = (old_online == 0 and bool(motd)
+                            and str(old_motd or "") != motd)
         # Authoritative verdicts (the explicit cracked checker / whitelist
         # probe) are never overwritten by a plain status ping.  A verdict
         # that came from an earlier status sample is only a hint, so let the
@@ -893,6 +908,10 @@ def _record_server_result_locked(con, result, source, now):
         )
     db_format.insert_history(
         con, ip_port, now, online, maximum, activity_names)
+    if reset_first_seen:
+        db_format.set_first_seen(con, ip_port, now, replace=True)
+    else:
+        db_format.ensure_first_seen(con, ip_port, now)
     return True
 
 
@@ -1040,6 +1059,7 @@ def update_server_cracked(ip_port, cracked_label, message=""):
                             (cracked, ip_port))
                 db_format.insert_history(con, ip_port, now, current[0],
                                          current[1])
+            db_format.ensure_first_seen(con, ip_port, now)
             con.commit()
         finally:
             con.close()
@@ -1085,6 +1105,7 @@ def unset_server_cracked(ip_port, message=""):
                     " last_source='cracked' WHERE ip_port=?", (ip_port,))
                 db_format.insert_history(con, ip_port, now, current[0],
                                          current[1])
+            db_format.ensure_first_seen(con, ip_port, now)
             con.commit()
         finally:
             con.close()
@@ -1173,6 +1194,7 @@ def update_server_whitelist(ip_port, whitelist_label):
                     " WHERE ip_port=?", (label, ip_port))
                 db_format.insert_history(con, ip_port, now, current[0],
                                          current[1])
+            db_format.ensure_first_seen(con, ip_port, now)
             con.commit()
         finally:
             con.close()
@@ -1250,6 +1272,9 @@ def delete_servers_from_db(ip_ports):
             con.executemany("DELETE FROM server_state WHERE ip_port=?", rows)
             con.executemany(
                 "DELETE FROM server_history WHERE server_id IN"
+                " (SELECT server_id FROM server_ids WHERE ip_port=?)", rows)
+            con.executemany(
+                "DELETE FROM server_first_seen WHERE server_id IN"
                 " (SELECT server_id FROM server_ids WHERE ip_port=?)", rows)
             con.executemany("DELETE FROM server_ids WHERE ip_port=?", rows)
             con.commit()
@@ -2153,6 +2178,8 @@ def netdb_merge_remote(servers, upload_watermark=None):
                     db_format.insert_range(
                         con, ip_port, r_first, r_last, r_online, r_maximum,
                         r_now, (), synced=1)
+                    db_format.set_first_seen(
+                        con, ip_port, r_first or r_last, replace=True)
                     if cur.rowcount:
                         inserted += 1
                     else:
@@ -2190,6 +2217,25 @@ def netdb_merge_remote(servers, upload_watermark=None):
                     motd, online, maximum = o_motd, o_on, o_max
                     version, protocol = o_ver, o_proto
                     src = o_src
+                try:
+                    old_online_flag = (1 if o_online is None
+                                       else (0 if int(o_online) == 0 else 1))
+                except Exception:
+                    old_online_flag = 1
+                remote_online_flag = 1 if raw.get("online", 1) else 0
+                reset_first_seen = (
+                    remote_newer and old_online_flag == 0
+                    and remote_online_flag == 1 and bool(motd)
+                    and str(o_motd or "") != str(motd or ""))
+                if reset_first_seen:
+                    # Prefer the reset time a current client sent; an old
+                    # client only has the return sighting's last_seen.
+                    first_seen = (r_first if r_first > o_first
+                                  else max(o_first, r_last))
+                elif o_first > 0 and r_first > 0:
+                    first_seen = min(o_first, r_first)
+                else:
+                    first_seen = o_first or r_first
                 remote_cracked = db_format.cracked_state(raw.get("cracked"))
                 remote_authoritative = db_format.source_is_cracked_verdict(
                     raw.get("last_source"))
@@ -2254,6 +2300,9 @@ def netdb_merge_remote(servers, upload_watermark=None):
                 db_format.insert_range(
                     con, ip_port, r_first, r_last, r_online, r_maximum,
                     r_now, (), synced=1)
+                db_format.set_first_seen(
+                    con, ip_port, first_seen or r_first or r_last,
+                    replace=True)
                 updated += 1
             con.commit()
         finally:
@@ -2787,6 +2836,7 @@ def netdb_replace_all(rows):
             con.execute("BEGIN IMMEDIATE")
             con.execute("DELETE FROM server_state")
             con.execute("DELETE FROM server_history")
+            con.execute("DELETE FROM server_first_seen")
             for raw in rows or []:
                 if not isinstance(raw, dict):
                     continue
@@ -2843,6 +2893,8 @@ def netdb_replace_all(rows):
                 db_format.insert_range(con, ip_port, first_seen, last_seen,
                                        online, maximum, now_names, (),
                                        synced=1)
+                db_format.set_first_seen(
+                    con, ip_port, first_seen or last_seen, replace=True)
                 inserted += 1
             con.commit()
         except Exception:

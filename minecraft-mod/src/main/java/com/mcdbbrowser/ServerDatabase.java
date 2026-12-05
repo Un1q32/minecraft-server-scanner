@@ -59,7 +59,7 @@ public final class ServerDatabase {
 		"protocol",
 		"cracked",
 		"substr(whitelist, 1, 1024) AS whitelist",
-		"(SELECT MIN(seen_at) FROM server_history h JOIN server_ids i ON i.server_id = h.server_id WHERE i.ip_port = s.ip_port) AS first_seen",
+		"COALESCE((SELECT f.first_seen FROM server_first_seen f WHERE f.server_id = (SELECT server_id FROM server_ids WHERE ip_port = s.ip_port)), (SELECT MIN(seen_at) FROM server_history h JOIN server_ids i ON i.server_id = h.server_id WHERE i.ip_port = s.ip_port)) AS first_seen",
 		"(SELECT MAX(seen_at) FROM server_history h JOIN server_ids i ON i.server_id = h.server_id WHERE i.ip_port = s.ip_port) AS last_seen",
 		"times_seen",
 		"port",
@@ -77,13 +77,14 @@ public final class ServerDatabase {
 		new SchemaObject("index", "sqlite_autoindex_server_history_1", "server_history", null),
 		new SchemaObject("table", "server_ids", "server_ids", "CREATE TABLE server_ids ( server_id INTEGER PRIMARY KEY, ip_port TEXT NOT NULL UNIQUE)"),
 		new SchemaObject("index", "sqlite_autoindex_server_ids_1", "server_ids", null),
+		new SchemaObject("table", "server_first_seen", "server_first_seen", "CREATE TABLE server_first_seen ( server_id INTEGER PRIMARY KEY, first_seen INTEGER NOT NULL)"),
 		new SchemaObject("table", "db_meta", "db_meta", "CREATE TABLE db_meta ( key TEXT PRIMARY KEY, value TEXT)"),
 		new SchemaObject("index", "sqlite_autoindex_db_meta_1", "db_meta", null),
 		new SchemaObject("index", "idx_server_state_seq", "server_state", "CREATE INDEX idx_server_state_seq ON server_state(seq ASC)"),
 		new SchemaObject("index", "idx_server_state_version", "server_state", "CREATE INDEX idx_server_state_version ON server_state(version)"),
 		new SchemaObject("index", "idx_server_history_unsynced", "server_history", "CREATE INDEX idx_server_history_unsynced ON server_history(seen_at ASC) WHERE synced=0"),
 		new SchemaObject("index", "idx_server_history_players_time", "server_history", "CREATE INDEX idx_server_history_players_time ON server_history(seen_at DESC) WHERE players IS NOT NULL"),
-		new SchemaObject("view", "servers", "servers", "CREATE VIEW servers AS SELECT s.*, (SELECT MIN(seen_at) FROM server_history h  JOIN server_ids i ON i.server_id=h.server_id  WHERE i.ip_port=s.ip_port) AS first_seen, (SELECT MAX(seen_at) FROM server_history h  JOIN server_ids i ON i.server_id=h.server_id  WHERE i.ip_port=s.ip_port) AS last_seen FROM server_state s")
+		new SchemaObject("view", "servers", "servers", "CREATE VIEW servers AS SELECT s.*, COALESCE(  (SELECT f.first_seen FROM server_ids i   JOIN server_first_seen f ON f.server_id=i.server_id   WHERE i.ip_port=s.ip_port),  (SELECT MIN(seen_at) FROM server_history h   JOIN server_ids i ON i.server_id=h.server_id   WHERE i.ip_port=s.ip_port)) AS first_seen, (SELECT MAX(seen_at) FROM server_history h  JOIN server_ids i ON i.server_id=h.server_id  WHERE i.ip_port=s.ip_port) AS last_seen FROM server_state s")
 	);
 
 	private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(runnable -> {

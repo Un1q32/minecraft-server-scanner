@@ -112,9 +112,11 @@ Row shape (mirrors the client's ``servers.db``)::
      "times_seen": 2, "last_source": "scan",
      "players_now": ["Alice"], "players_ever": ["Alice", "Bob"]}
 
-Merge rule (both directions): ``first_seen`` = oldest non-zero,
+Merge rule (both directions): ``first_seen`` = oldest non-zero and is
+stored durably in ``server_first_seen``, except that a server which was
+offline and returns with a different MOTD takes the return time;
 ``last_seen`` = newest.  The DB stores sightings in ``server_history`` and
-derives those two fields in the ``servers`` view; sync endpoints are merged
+serves those fields from the ``servers`` view; sync endpoints are merged
 into that history.  Mutable display fields (motd/players/version/...)
 come from whichever side saw the server most recently, and a cracked
 verdict only changes when a client runs an explicit cracked check or
@@ -780,6 +782,10 @@ def merge_row(con, row):
             row["last_seen"] or row["first_seen"] or fallback_now,
             row["players_online"], row["max_players"],
             db_format.name_list(row["players_now"]), (), synced=1)
+        db_format.set_first_seen(
+            con, row["ip_port"],
+            row["first_seen"] or row["last_seen"] or fallback_now,
+            replace=True)
         return True
     (o_motd, o_on, o_max, o_ver, o_proto, o_cracked, o_wl,
      o_first, o_last, o_times, o_src, o_now, o_ever, o_online) = old
@@ -796,11 +802,34 @@ def merge_row(con, row):
     except Exception:
         o_times = 1
     incoming_newer = row["last_seen"] > o_last
-    first_seen = row["first_seen"] or o_first
-    if o_first and row["first_seen"]:
-        first_seen = min(o_first, row["first_seen"])
-    elif o_first:
-        first_seen = o_first
+    try:
+        old_online_flag = (1 if o_online is None
+                           else (0 if int(o_online) == 0 else 1))
+    except Exception:
+        old_online_flag = 1
+    incoming_online_flag = 1 if row.get("online", 1) else 0
+    reset_first_seen = (
+        incoming_newer and old_online_flag == 0
+        and incoming_online_flag == 1 and bool(row["motd"])
+        and str(o_motd or "") != str(row["motd"] or ""))
+    if reset_first_seen:
+        # The server was offline and came back with a different MOTD, so
+        # the return time replaces the old discovery date.  A current
+        # client sends that time as first_seen; older clients only send the
+        # return sighting's last_seen.
+        incoming_first = float(row["first_seen"] or 0)
+        if incoming_first > o_first:
+            first_seen = incoming_first
+        else:
+            first_seen = max(o_first, float(row["last_seen"] or 0))
+        if first_seen <= 0:
+            first_seen = _utcnow()
+    else:
+        first_seen = row["first_seen"] or o_first
+        if o_first and row["first_seen"]:
+            first_seen = min(o_first, row["first_seen"])
+        elif o_first:
+            first_seen = o_first
     last_seen = max(o_last, row["last_seen"])
     if incoming_newer:
         motd, online, maximum = row["motd"], row["players_online"], row["max_players"]
@@ -859,9 +888,12 @@ def merge_row(con, row):
          cracked, whitelist, times_seen, src,
          now, ever, online_state, row["ip_port"]))
     db_format.insert_range(
-        con, row["ip_port"], row["first_seen"], row["last_seen"],
-        row["players_online"], row["max_players"],
+        con, row["ip_port"], first_seen or row["first_seen"],
+        row["last_seen"], row["players_online"], row["max_players"],
         db_format.name_list(row["players_now"]), (), synced=1)
+    db_format.set_first_seen(
+        con, row["ip_port"], first_seen or row["first_seen"],
+        replace=True)
     return True
 
 

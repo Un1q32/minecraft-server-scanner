@@ -19,6 +19,14 @@ partial, so per-player rows dominated the database and duplicated the same
 names over and over.  Names are separated by ``\\x1f`` (a control character
 that filtered player names cannot contain).
 
+The current format also keeps ``server_first_seen``, a small side table
+with one durable discovery time per server.  Activity rows are pruned after
+four days, so ``server_history`` alone cannot preserve the real first-seen
+date; the ``servers`` view prefers the side-table value and falls back to
+the oldest surviving sighting for rows created before the table existed.
+If a server was marked offline and later returns with a different MOTD, its
+stored first-seen date is replaced with that return time.
+
 SQLite's ``PRAGMA user_version`` marks the format.  Only the current format
 is accepted; older databases are rejected instead of converted.
 """
@@ -35,12 +43,38 @@ BASE_FORMAT = 1
 STATE_TABLE = "server_state"
 SERVER_VIEW = "servers"
 SERVER_IDS_TABLE = "server_ids"
+FIRST_SEEN_TABLE = "server_first_seen"
 
 SERVER_IDS_SCHEMA = (
     "CREATE TABLE IF NOT EXISTS server_ids ("
     " server_id INTEGER PRIMARY KEY,"
     " ip_port TEXT NOT NULL UNIQUE"
     ")"
+)
+
+# Durable discovery time.  server_history cannot hold this forever because
+# activity rows are pruned after four days; this small side table keeps one
+# row per server and survives even when an old scanner replaces server_state.
+SERVER_FIRST_SEEN_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS server_first_seen ("
+    " server_id INTEGER PRIMARY KEY,"
+    " first_seen INTEGER NOT NULL"
+    ")"
+)
+
+SERVER_VIEW_SQL = (
+    "CREATE VIEW servers AS SELECT s.*,"
+    " COALESCE("
+    "  (SELECT f.first_seen FROM server_ids i"
+    "   JOIN server_first_seen f ON f.server_id=i.server_id"
+    "   WHERE i.ip_port=s.ip_port),"
+    "  (SELECT MIN(seen_at) FROM server_history h"
+    "   JOIN server_ids i ON i.server_id=h.server_id"
+    "   WHERE i.ip_port=s.ip_port)) AS first_seen,"
+    " (SELECT MAX(seen_at) FROM server_history h"
+    "  JOIN server_ids i ON i.server_id=h.server_id"
+    "  WHERE i.ip_port=s.ip_port) AS last_seen"
+    " FROM server_state s"
 )
 
 SERVER_STATE_SCHEMA = (
@@ -93,6 +127,7 @@ PLAYER_BLOB_MAX = 500
 def init_history_schema(con: sqlite3.Connection):
     """Create the current per-sighting tables and indexes."""
     con.execute(SERVER_IDS_SCHEMA)
+    con.execute(SERVER_FIRST_SEEN_SCHEMA)
     for statement in HISTORY_TABLES:
         con.execute(statement)
     if object_type(con, STATE_TABLE) == "table":
@@ -139,16 +174,7 @@ def ensure_view(con: sqlite3.Connection, recreate: bool = False):
         con.execute("DROP VIEW servers")
     elif existing not in (None, "view"):
         raise RuntimeError("servers is not a view; this database is not format 8")
-    con.execute(
-        "CREATE VIEW servers AS SELECT s.*,"
-        " (SELECT MIN(seen_at) FROM server_history h"
-        "  JOIN server_ids i ON i.server_id=h.server_id"
-        "  WHERE i.ip_port=s.ip_port) AS first_seen,"
-        " (SELECT MAX(seen_at) FROM server_history h"
-        "  JOIN server_ids i ON i.server_id=h.server_id"
-        "  WHERE i.ip_port=s.ip_port) AS last_seen"
-        " FROM server_state s"
-    )
+    con.execute(SERVER_VIEW_SQL)
 
 
 
@@ -305,6 +331,56 @@ def ensure_server_id(con: sqlite3.Connection, ip_port) -> int | None:
         return int(row[0]) if row is not None else None
     except Exception:
         return None
+
+
+def first_seen_for(con: sqlite3.Connection, ip_port) -> int:
+    """Durable first-seen time, falling back to the oldest surviving row."""
+    ip_port = str(ip_port or "").strip()
+    if not ip_port:
+        return 0
+    row = con.execute(
+        "SELECT f.first_seen FROM server_first_seen f"
+        " JOIN server_ids i ON i.server_id=f.server_id"
+        " WHERE i.ip_port=? LIMIT 1", (ip_port,)).fetchone()
+    if row is not None and row[0]:
+        return int(_to_float(row[0]))
+    row = con.execute(
+        "SELECT MIN(h.seen_at) FROM server_history h"
+        " JOIN server_ids i ON i.server_id=h.server_id"
+        " WHERE i.ip_port=?", (ip_port,)).fetchone()
+    return int(_to_float(row[0])) if row is not None and row[0] else 0
+
+
+def set_first_seen(con: sqlite3.Connection, ip_port, first_seen,
+                   replace=True) -> bool:
+    """Store a server's first-seen time (optionally only when missing)."""
+    stamp = int(_to_float(first_seen))
+    if not ip_port or stamp <= 0:
+        return False
+    server_id = ensure_server_id(con, ip_port)
+    if server_id is None:
+        return False
+    verb = "INSERT OR REPLACE" if replace else "INSERT OR IGNORE"
+    con.execute(
+        f"{verb} INTO server_first_seen(server_id, first_seen)"
+        " VALUES (?, ?)", (server_id, stamp))
+    return True
+
+
+def ensure_first_seen(con: sqlite3.Connection, ip_port, fallback=0) -> bool:
+    """Freeze the earliest known discovery time without moving it backwards."""
+    server_id = ensure_server_id(con, ip_port)
+    if server_id is None:
+        return False
+    stamp = int(_to_float(fallback))
+    con.execute(
+        "INSERT OR IGNORE INTO server_first_seen(server_id, first_seen)"
+        " SELECT ?, COALESCE("
+        "  (SELECT MIN(h.seen_at) FROM server_history h"
+        "   WHERE h.server_id=? AND h.seen_at > 0),"
+        "  ?)",
+        (server_id, server_id, stamp))
+    return True
 
 
 def _insert_history(con, ip_port, seen_at, players_online, max_players,
@@ -565,6 +641,7 @@ def deduplicate_ports(con, min_ports=DEDUPE_MIN_PORTS, mark_dirty=True):
                     "inserted_history": 0}
 
         history = {}
+        stored_first = {}
         all_ips = [row["ip_port"] for group in work for row in group]
         for chunk in _dedupe_chunks(all_ips):
             marks = ",".join("?" * len(chunk))
@@ -575,6 +652,12 @@ def deduplicate_ports(con, min_ports=DEDUPE_MIN_PORTS, mark_dirty=True):
                     f" WHERE i.ip_port IN ({marks})"
                     f" GROUP BY i.ip_port", chunk):
                 history[ip] = (float(first or 0), float(last or 0))
+            for ip, first in con.execute(
+                    f"SELECT i.ip_port, f.first_seen"
+                    f" FROM server_first_seen f"
+                    f" JOIN server_ids i ON i.server_id=f.server_id"
+                    f" WHERE i.ip_port IN ({marks})", chunk):
+                stored_first[ip] = float(first or 0)
 
         removed_state = removed_history = inserted_history = 0
         synced = 0 if (has_needs_sync and mark_dirty) else 1
@@ -624,9 +707,15 @@ def deduplicate_ports(con, min_ports=DEDUPE_MIN_PORTS, mark_dirty=True):
             if cracked is None:
                 cracked = representative["cracked"]
 
-            first = min((history[ip][0] for ip in
-                         (row["ip_port"] for row in group)
-                         if ip in history and history[ip][0] > 0), default=0.0)
+            stored = min((stored_first[ip] for ip in
+                          (row["ip_port"] for row in group)
+                          if ip in stored_first and stored_first[ip] > 0),
+                         default=0.0)
+            history_first = min((history[ip][0] for ip in
+                                 (row["ip_port"] for row in group)
+                                 if ip in history and history[ip][0] > 0),
+                                default=0.0)
+            first = stored or history_first
             last = max((history[ip][1] for ip in
                         (row["ip_port"] for row in group)
                         if ip in history), default=0.0)
@@ -635,6 +724,8 @@ def deduplicate_ports(con, min_ports=DEDUPE_MIN_PORTS, mark_dirty=True):
                              online, maximum, now_names,
                              sorted(ever_names, key=str.lower)[:DEDUPE_PLAYER_CAP],
                              synced=synced)
+                set_first_seen(con, representative["ip_port"], first,
+                               replace=True)
                 inserted_history += 2 if abs(last - first) >= 1e-9 else 1
 
             duplicate_ips = [row["ip_port"] for row in group
@@ -646,6 +737,10 @@ def deduplicate_ports(con, min_ports=DEDUPE_MIN_PORTS, mark_dirty=True):
                     f" (SELECT server_id FROM server_ids"
                     f"  WHERE ip_port IN ({marks}))", chunk)
                 removed_history += max(0, cur.rowcount)
+                con.execute(
+                    f"DELETE FROM server_first_seen WHERE server_id IN"
+                    f" (SELECT server_id FROM server_ids"
+                    f"  WHERE ip_port IN ({marks}))", chunk)
 
             ever_json = json.dumps(sorted(ever_names, key=str.lower)[:DEDUPE_PLAYER_CAP],
                                    ensure_ascii=False) if ever_names else None
@@ -714,6 +809,7 @@ def insert_range(con, ip_port, first_seen, last_seen, players_online,
                         synced)
         _insert_history(con, ip_port, last_seen, players_online,
                         max_players, now_names, synced)
+    ensure_first_seen(con, ip_port, first_seen)
 
 
 
