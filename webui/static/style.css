@@ -355,12 +355,6 @@ body.resizing * {
   letter-spacing: 1px;
 }
 
-.dailySubtitle {
-  margin-top: 2px;
-  font-size: 10px;
-  opacity: 0.6;
-}
-
 .dailyCanvasWrap {
   position: relative;
 }

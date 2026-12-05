@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "19";
+const ASSET_VERSION = "20";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -83,14 +83,12 @@ const dailyChart = document.getElementById("dailyChart");
 const dailyTip = document.getElementById("dailyTip");
 const dailyEmpty = document.getElementById("dailyEmpty");
 const dailyTitle = document.getElementById("dailyTitle");
-const dailySubtitle = document.getElementById("dailySubtitle");
 const dailyStats = document.getElementById("dailyStats");
 const onlineView = document.getElementById("onlineView");
 const onlineChart = document.getElementById("onlineChart");
 const onlineTip = document.getElementById("onlineTip");
 const onlineEmpty = document.getElementById("onlineEmpty");
 const onlineTitle = document.getElementById("onlineTitle");
-const onlineSubtitle = document.getElementById("onlineSubtitle");
 const onlineStats = document.getElementById("onlineStats");
 const offlineToggle = showOfflineEl ? showOfflineEl.closest(".toggle") : null;
 
@@ -1136,6 +1134,32 @@ const MONTHS = [
   "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
+const EASTERN_DAY_FORMAT = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+function easternDay(epochSeconds) {
+  const parts = EASTERN_DAY_FORMAT.formatToParts(
+    new Date((Number(epochSeconds) || 0) * 1000),
+  );
+  let year = "";
+  let month = "";
+  let day = "";
+  for (const part of parts) {
+    if (part.type === "year") {
+      year = part.value;
+    } else if (part.type === "month") {
+      month = part.value;
+    } else if (part.type === "day") {
+      day = part.value;
+    }
+  }
+  return year && month && day ? `${year}-${month}-${day}` : "";
+}
+
 function dailyDateLabel(day, long) {
   const date = new Date(`${day}T00:00:00Z`);
   if (Number.isNaN(date.getTime())) {
@@ -1145,13 +1169,17 @@ function dailyDateLabel(day, long) {
   return long ? `${label}, ${date.getUTCFullYear()}` : label;
 }
 
-function buildDailyPoints(days) {
-  if (!Array.isArray(days) || !days.length) {
+function buildDailyPoints(hours) {
+  if (!Array.isArray(hours) || !hours.length) {
     return [];
   }
   const counts = new Map();
-  for (const entry of days) {
-    const day = String(entry.d || "");
+  for (const entry of hours) {
+    const hour = Number(entry.h) || 0;
+    if (hour <= 0) {
+      continue;
+    }
+    const day = easternDay(hour);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
       continue;
     }
@@ -1257,20 +1285,28 @@ function drawDailyChart() {
     ctx.fillRect(x, y, barW, barH);
   }
 
-  const maxLabels = Math.max(2, Math.floor(pw / 64));
-  const labelStep = Math.max(1, Math.ceil(points.length / maxLabels));
+  const labelCount = Math.max(
+    1,
+    Math.min(points.length, Math.floor(pw / 64) + 1),
+  );
   ctx.fillStyle = text;
   ctx.globalAlpha = 0.7;
   ctx.textBaseline = "alphabetic";
-  for (let i = 0; i < points.length; i += labelStep) {
-    const x = left + (i + 0.5) * slot;
-    ctx.textAlign = "center";
-    ctx.fillText(dailyDateLabel(points[i].day), x, h - 9);
-  }
-  if ((points.length - 1) % labelStep !== 0) {
-    ctx.textAlign = "right";
-    ctx.fillText(dailyDateLabel(points[points.length - 1].day),
-                 left + pw, h - 9);
+  for (let k = 0; k < labelCount; k += 1) {
+    const index = labelCount === 1
+      ? 0
+      : Math.round(((points.length - 1) * k) / (labelCount - 1));
+    let align = "center";
+    let x = left + (index + 0.5) * slot;
+    if (labelCount > 1 && k === 0) {
+      align = "left";
+      x = left;
+    } else if (labelCount > 1 && k === labelCount - 1) {
+      align = "right";
+      x = left + pw;
+    }
+    ctx.textAlign = align;
+    ctx.fillText(dailyDateLabel(points[index].day), x, h - 9);
   }
   ctx.globalAlpha = 1;
 
@@ -1339,11 +1375,7 @@ function renderDaily() {
     return;
   }
   const points = dailyData.points;
-  const active = points.filter((point) => point.n > 0).length;
   dailyStats.replaceChildren();
-  dailySubtitle.textContent = points.length
-    ? `${active} of ${plural(points.length, "day")} had new servers`
-    : "";
   if (points.length) {
     const average = dailyData.total / points.length;
     addDailyStat("Total", dailyData.total.toLocaleString());
@@ -1369,10 +1401,10 @@ function loadDaily(prefix = "") {
   } catch (error) {
     parsed = null;
   }
-  if (!parsed || !Array.isArray(parsed.days)) {
-    parsed = { days: [], total: 0 };
+  if (!parsed || !Array.isArray(parsed.hours)) {
+    parsed = { hours: [], total: 0 };
   }
-  const points = buildDailyPoints(parsed.days);
+  const points = buildDailyPoints(parsed.hours);
   let total = 0;
   let peak = 0;
   let peakDay = "";
@@ -1626,10 +1658,6 @@ function renderOnline() {
   }
   const points = onlineData.points;
   onlineStats.replaceChildren();
-  onlineSubtitle.textContent = points.length
-    ? `${plural(points.length, "hourly sample")} · latest ` +
-      chartTime(points[points.length - 1].t)
-    : "";
   if (points.length) {
     let peak = points[0];
     let sum = 0;
@@ -1714,14 +1742,10 @@ function setView(view) {
   if (target === "daily") {
     if (mc) {
       loadDaily();
-    } else {
-      dailySubtitle.textContent = "Loading database…";
     }
   } else if (target === "online") {
     if (mc) {
       loadOnline();
-    } else {
-      onlineSubtitle.textContent = "Loading database…";
     }
   } else {
     setStatus(`${rowCount} of ${totalCount} servers`);

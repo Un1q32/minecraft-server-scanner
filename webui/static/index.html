@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MC Server DB</title>
-  <link rel="stylesheet" href="style.css?v=13">
+  <link rel="stylesheet" href="style.css?v=14">
 </head>
 <body>
   <header class="toolbar">
@@ -60,11 +60,7 @@
   <main id="dailyView" class="dailyView" hidden>
     <div class="dailyInner">
       <div class="dailyHead">
-        <div>
-          <div id="dailyTitle" class="dailyTitle">NEW SERVERS FOUND PER DAY</div>
-          <div id="dailySubtitle" class="dailySubtitle"></div>
-        </div>
-        <span class="chartHelp">Days are UTC · hover a bar for the count</span>
+        <div id="dailyTitle" class="dailyTitle">NEW SERVERS FOUND PER DAY</div>
       </div>
       <div class="dailyCanvasWrap">
         <canvas id="dailyChart" class="dailyChart"
@@ -79,11 +75,7 @@
   <main id="onlineView" class="dailyView" hidden>
     <div class="dailyInner">
       <div class="dailyHead">
-        <div>
-          <div id="onlineTitle" class="dailyTitle">SERVERS ONLINE PER HOUR</div>
-          <div id="onlineSubtitle" class="dailySubtitle"></div>
-        </div>
-        <span class="chartHelp">Local time · hover for details</span>
+        <div id="onlineTitle" class="dailyTitle">SERVERS ONLINE PER HOUR</div>
       </div>
       <div class="dailyCanvasWrap">
         <canvas id="onlineChart" class="dailyChart"
@@ -95,8 +87,8 @@
     </div>
   </main>
 
-  <script src="core.js?v=19"></script>
+  <script src="core.js?v=20"></script>
   <script src="fzstd.js?v=12"></script>
-  <script src="app.js?v=19"></script>
+  <script src="app.js?v=20"></script>
 </body>
 </html>

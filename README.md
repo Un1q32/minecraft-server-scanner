@@ -771,11 +771,11 @@ point for its local time). The initial window is the most recent 48 hours
 of data; use the mouse wheel to zoom, drag to pan, and double-click or
 **Show all** to see the full range. Notes are intentionally not served here.
 
-The **New / day** tab graphs how many servers were first seen on each UTC
-day, with total, peak, average, and first/latest dates. Missing days are
-drawn as zero, and hovering a bar shows its exact count. It uses the same
-durable `first_seen` value as the table, so discovery counts stay accurate
-even after the four-day activity history is pruned.
+The **New / day** tab graphs how many servers were first seen on each US
+Eastern day (DST-aware), with total, peak, average, and first/latest dates.
+Missing days are drawn as zero, and hovering a bar shows its exact count.
+It uses the same durable `first_seen` value as the table, so discovery
+counts stay accurate even after the four-day activity history is pruned.
 
 The **Online / hour** tab graphs the shared server's hourly snapshots of
 how many known servers were marked online and the total server count. It

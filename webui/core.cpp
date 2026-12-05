@@ -1194,33 +1194,30 @@ std::string history_text(const std::string &ip) {
     return out;
 }
 
-// Daily counts of servers whose first sighting falls on each UTC civil day.
-// The viewer fills in the gaps between the first and last day itself.
+// Hourly counts of servers whose first sighting falls in each UTC hour.
+// The viewer groups these into US Eastern civil days (DST-aware) itself.
 std::string daily_new_text() {
-    std::string out = "{\"days\":[";
+    std::string out = "{\"hours\":[";
     bool first = true;
     long long total = 0;
     if (g_db) {
         // ``servers`` is a view, so table_exists() must not be used here.
         sqlite3_stmt *stmt = nullptr;
         const char *sql =
-            "SELECT date(first_seen, 'unixepoch') AS day, COUNT(*)"
+            "SELECT (CAST(first_seen AS INTEGER) / 3600) * 3600 AS hour,"
+            " COUNT(*)"
             " FROM servers WHERE first_seen > 0"
-            " GROUP BY day ORDER BY day";
+            " GROUP BY hour ORDER BY hour";
         if (sqlite3_prepare_v2(g_db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
             while (sqlite3_step(stmt) == SQLITE_ROW) {
-                const unsigned char *day = sqlite3_column_text(stmt, 0);
-                if (!day || !*day) {
-                    continue;
-                }
                 if (!first) {
                     out += ',';
                 }
                 first = false;
                 long long count = sqlite3_column_int64(stmt, 1);
-                out += "{\"d\":\"" +
-                       json_escape(reinterpret_cast<const char *>(day)) +
-                       "\",\"n\":" + std::to_string(count) + "}";
+                out += "{\"h\":" +
+                       std::to_string(sqlite3_column_int64(stmt, 0)) +
+                       ",\"n\":" + std::to_string(count) + "}";
                 total += count;
             }
         }
