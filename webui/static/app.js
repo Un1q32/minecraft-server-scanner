@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "20";
+const ASSET_VERSION = "21";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -83,7 +83,6 @@ const dailyChart = document.getElementById("dailyChart");
 const dailyTip = document.getElementById("dailyTip");
 const dailyEmpty = document.getElementById("dailyEmpty");
 const dailyTitle = document.getElementById("dailyTitle");
-const dailyStats = document.getElementById("dailyStats");
 const onlineView = document.getElementById("onlineView");
 const onlineChart = document.getElementById("onlineChart");
 const onlineTip = document.getElementById("onlineTip");
@@ -1366,26 +1365,9 @@ function addStat(container, label, value) {
   container.appendChild(span);
 }
 
-function addDailyStat(label, value) {
-  addStat(dailyStats, label, value);
-}
-
 function renderDaily() {
   if (!dailyData) {
     return;
-  }
-  const points = dailyData.points;
-  dailyStats.replaceChildren();
-  if (points.length) {
-    const average = dailyData.total / points.length;
-    addDailyStat("Total", dailyData.total.toLocaleString());
-    addDailyStat("Peak", `${dailyData.peak.toLocaleString()} on ` +
-                         dailyDateLabel(dailyData.peakDay, true));
-    addDailyStat("Average", average.toLocaleString(undefined, {
-      maximumFractionDigits: 1,
-    }));
-    addDailyStat("First day", dailyDateLabel(points[0].day, true));
-    addDailyStat("Latest", dailyDateLabel(points[points.length - 1].day, true));
   }
   dailyTitle.textContent = "NEW SERVERS FOUND PER DAY";
   drawDailyChart();
@@ -1402,25 +1384,14 @@ function loadDaily(prefix = "") {
     parsed = null;
   }
   if (!parsed || !Array.isArray(parsed.hours)) {
-    parsed = { hours: [], total: 0 };
+    parsed = { hours: [] };
   }
   const points = buildDailyPoints(parsed.hours);
   let total = 0;
-  let peak = 0;
-  let peakDay = "";
   for (const point of points) {
     total += point.n;
-    if (point.n > peak) {
-      peak = point.n;
-      peakDay = point.day;
-    }
   }
-  dailyData = {
-    points,
-    total: Number(parsed.total) || total,
-    peak,
-    peakDay,
-  };
+  dailyData = { points };
   dailyTip.hidden = true;
   renderDaily();
   if (!points.length) {
