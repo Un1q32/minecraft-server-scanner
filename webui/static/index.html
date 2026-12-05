@@ -4,10 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MC Server DB</title>
-  <link rel="stylesheet" href="style.css?v=12">
+  <link rel="stylesheet" href="style.css?v=13">
 </head>
 <body>
   <header class="toolbar">
+    <nav class="viewTabs" role="tablist" aria-label="View">
+      <button id="tableViewTab" class="viewTab active" type="button"
+              role="tab" aria-selected="true">Servers</button>
+      <button id="dailyViewTab" class="viewTab" type="button"
+              role="tab" aria-selected="false">New / day</button>
+    </nav>
     <input id="search" type="text" spellcheck="false" autocomplete="off"
            placeholder="Search…  e.g. motd:anarchy players&gt;=10 seen&lt;7d -cracked:yes">
     <label class="toggle" title="Include servers whose last scan failed to connect">
@@ -20,7 +26,7 @@
               aria-label="Database download progress" hidden></progress>
   </header>
 
-  <main class="split">
+  <main id="tableView" class="split">
     <section class="tablePane">
       <div id="gridScroll" class="gridScroll">
         <div id="grid" class="grid">
@@ -49,8 +55,27 @@
     </aside>
   </main>
 
-  <script src="core.js?v=17"></script>
+  <main id="dailyView" class="dailyView" hidden>
+    <div class="dailyInner">
+      <div class="dailyHead">
+        <div>
+          <div id="dailyTitle" class="dailyTitle">NEW SERVERS FOUND PER DAY</div>
+          <div id="dailySubtitle" class="dailySubtitle"></div>
+        </div>
+        <span class="chartHelp">Days are UTC · hover a bar for the count</span>
+      </div>
+      <div class="dailyCanvasWrap">
+        <canvas id="dailyChart" class="dailyChart"
+                aria-label="New servers found per day"></canvas>
+        <div id="dailyTip" class="dailyTip" hidden></div>
+        <div id="dailyEmpty" class="dailyEmpty" hidden></div>
+      </div>
+      <div id="dailyStats" class="dailyStats"></div>
+    </div>
+  </main>
+
+  <script src="core.js?v=18"></script>
   <script src="fzstd.js?v=12"></script>
-  <script src="app.js?v=17"></script>
+  <script src="app.js?v=18"></script>
 </body>
 </html>

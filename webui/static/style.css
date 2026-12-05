@@ -87,6 +87,21 @@ button:disabled {
   padding: 0;
 }
 
+.viewTabs {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+}
+
+.viewTab {
+  padding: 3px 9px;
+}
+
+.viewTab.active {
+  background: var(--sel);
+  color: var(--sel-text);
+}
+
 .status {
   flex: 0 0 auto;
   margin-left: 6px;
@@ -310,6 +325,84 @@ body.resizing * {
   border: 1px solid var(--border);
   white-space: nowrap;
   pointer-events: none;
+}
+
+/* ------------------------------------------------------------ daily graph */
+.dailyView {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg);
+}
+
+.dailyInner {
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 12px;
+}
+
+.dailyHead {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+
+.dailyTitle {
+  font-size: 11px;
+  font-weight: bold;
+  letter-spacing: 1px;
+}
+
+.dailySubtitle {
+  margin-top: 2px;
+  font-size: 10px;
+  opacity: 0.6;
+}
+
+.dailyCanvasWrap {
+  position: relative;
+}
+
+.dailyChart {
+  display: block;
+  width: 100%;
+  background: var(--field);
+  border: 1px solid var(--border);
+  cursor: crosshair;
+}
+
+.dailyTip {
+  position: absolute;
+  z-index: 5;
+  padding: 2px 5px;
+  background: var(--btn);
+  color: var(--btn-text);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.dailyEmpty {
+  padding: 24px 8px;
+  text-align: center;
+  opacity: 0.65;
+  border: 1px solid var(--border);
+  border-top: 0;
+}
+
+.dailyStats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 22px;
+  margin-top: 8px;
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+.dailyStats b {
+  font-weight: bold;
 }
 
 /* ---------------------------------------------------------- narrow screens */

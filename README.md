@@ -128,16 +128,13 @@ The result table has a CRACKED column. The status ping seeds a likely verdict fo
   compact name blob per sighting rather than one row per player per scan,
   because the same names repeat across sightings and the sample is often
   partial. This is what the viewers graph. Sightings older than 4 days are
-  pruned automatically, keeping the newest sighting per server so last-seen
-  dates and rescan tiers still work; the ever-seen name list
-  (`players_ever`) is kept forever.
-  Older databases are converted once: their old `first_seen` becomes a
-  sighting (with the every-seen names), and `last_seen` becomes another
-  sighting carrying today's online count/roster. If both were the same
-  time, there is one sighting. Sync sends the derived first/last endpoints
-  rather than every sighting, and the shared DB merges those endpoints into
-  its own history; `--download-db` keeps the local history for servers that
-  still exist.
+  pruned automatically, keeping each server's first and newest sighting so
+  first-seen dates, the daily discovery graph, last-seen dates, and rescan
+  tiers keep working; the ever-seen name list (`players_ever`) is kept
+  forever. Sync sends the derived first/last endpoints rather than every
+  sighting, and the shared DB merges those endpoints into its own history;
+  `--download-db` keeps the local history for servers that still exist.
+  Databases from older formats are rejected, not converted.
 - The Servers tab browses that history (search, rescan, copy, export, add to
   Saved/Ignore/Monitor, delete). Search also matches player names, so you
   can find every server a player has been seen on.
@@ -766,6 +763,13 @@ point for its local time). The initial window is the most recent 48 hours
 of data; use the mouse wheel to zoom, drag to pan, and double-click or
 **Show all** to see the full range. Notes are intentionally not served here.
 
+The **New / day** tab graphs how many servers were first seen on each UTC
+day, with total, peak, average, and first/latest dates. Missing days are
+drawn as zero, and hovering a bar shows its exact count. It uses the same
+`first_seen` value as the table; the scanner keeps each server's first
+sighting when pruning, so future discovery counts stay accurate even
+though older history may already have been pruned.
+
 The page loads the database into `webui/static/core.wasm`, a small
 Emscripten/SQLite build, so filtering, sorting and formatting run in the
 browser. A 120k-row database opens in roughly 100-170 ms and sorts in roughly
@@ -846,7 +850,7 @@ with Emscripten installed:
 
     ./webui/build.sh
 
-The build compiles the SQLite 3.54.0 amalgamation directly (downloaded into
+The build compiles the SQLite 3.54.1 amalgamation directly (downloaded into
 `webui/.sqlite/`), rather than using Emscripten's port manager, so it also
 works when Emscripten has a frozen cache.
 
@@ -897,9 +901,9 @@ Empty `players_now` and `players_ever` lists are stored as `NULL`.
 Both local and shared databases have one history table: `server_history`
 (one row per sighting, including its roster blob). Format 8 stores a compact
 `server_id` there; `server_ids` maps each `ip_port` to its id once. Only the
-last 4 days are
-retained, except the newest sighting per server (for last-seen dates); the
-ever-seen names stay on `server_state.players_ever`.
+last 4 days are retained, except each server's first and newest sighting
+(for first/last-seen dates and the daily discovery graph); the ever-seen
+names stay on `server_state.players_ever`.
 `mcscan.py --prune-activity` removes the >4-day rows and also thins points
 that are closer than the rescan resolution (5 minutes for sightings with
 players, 30 minutes for empty ones), then vacuums the file. The shared

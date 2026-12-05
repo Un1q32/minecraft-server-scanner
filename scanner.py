@@ -308,7 +308,9 @@ _HISTORY_PRUNE_LOCK = threading.Lock()
 def prune_old_history(force=False):
     """Drop activity history beyond the retention window (hourly by default).
 
-    Seen names live on server_state.players_ever and are unaffected.
+    Each server's first and newest sighting are kept so first/last-seen
+    dates survive.  Seen names live on server_state.players_ever and are
+    unaffected.
     """
     global _LAST_HISTORY_PRUNE
     now = time.time()

@@ -1152,8 +1152,10 @@ _history_prune_lock = threading.Lock()
 def prune_database_history(db_path, force=False):
     """Drop sighting history beyond the 4-day retention window.
 
-    Seen names live on server_state.players_ever and are untouched.  The
-    snapshot writer calls this hourly in the background.
+    Each server's first and newest sighting are kept so first/last-seen
+    dates and the daily discovery graph survive.  Seen names live on
+    server_state.players_ever and are untouched.  The snapshot writer calls
+    this hourly in the background.
     """
     global _last_history_prune
     now = time.time()

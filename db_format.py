@@ -352,10 +352,11 @@ def prune_history(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SEC
                   now=None) -> int:
     """Delete sightings older than the retention window.
 
-    The newest sighting per server is always kept, even when it is older
-    than the window, so last-seen dates survive for dormant servers and the
-    rescan tiers can still find them.  The seen-names roster
-    (``players_ever``) is stored on server_state and is not affected.
+    The oldest and newest sighting per server are always kept, even when
+    they are older than the window: first-seen dates stay accurate for the
+    daily discovery graph and last-seen dates survive for dormant servers
+    and the rescan tiers.  The seen-names roster (``players_ever``) is
+    stored on server_state and is not affected.
     """
     cutoff = (time.time() if now is None else float(now)) - max_age_seconds
     cur = con.execute(
@@ -363,7 +364,10 @@ def prune_history(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SEC
         " WHERE seen_at < ?"
         "   AND EXISTS (SELECT 1 FROM server_history newer"
         "               WHERE newer.server_id = server_history.server_id"
-        "                 AND newer.seen_at > server_history.seen_at)",
+        "                 AND newer.seen_at > server_history.seen_at)"
+        "   AND EXISTS (SELECT 1 FROM server_history older"
+        "               WHERE older.server_id = server_history.server_id"
+        "                 AND older.seen_at < server_history.seen_at)",
         (cutoff,))
     return max(0, int(cur.rowcount or 0))
 

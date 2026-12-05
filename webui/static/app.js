@@ -1,5 +1,7 @@
 "use strict";
 
+const ASSET_VERSION = "18";
+
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
   { key: "motd", label: "MOTD", width: 260 },
@@ -72,6 +74,17 @@ const playerChart = document.getElementById("playerChart");
 const historyEmpty = document.getElementById("historyEmpty");
 const historyTip = document.getElementById("historyTip");
 const resetZoomBtn = document.getElementById("resetZoomBtn");
+const tableView = document.getElementById("tableView");
+const dailyView = document.getElementById("dailyView");
+const tableViewTab = document.getElementById("tableViewTab");
+const dailyViewTab = document.getElementById("dailyViewTab");
+const dailyChart = document.getElementById("dailyChart");
+const dailyTip = document.getElementById("dailyTip");
+const dailyEmpty = document.getElementById("dailyEmpty");
+const dailyTitle = document.getElementById("dailyTitle");
+const dailySubtitle = document.getElementById("dailySubtitle");
+const dailyStats = document.getElementById("dailyStats");
+const offlineToggle = showOfflineEl ? showOfflineEl.closest(".toggle") : null;
 
 const CHART_COLORS = [
   "#6fa8dc", "#93c47d", "#e6b85c", "#e07b8f", "#b4a7d6",
@@ -97,6 +110,10 @@ let chartViewEnd = 0;
 let chartZoomed = false;
 let chartDrag = null;
 let chartRenderPending = false;
+let currentView = "table";
+let dailyData = null;
+let dailyGeom = null;
+let dailyRenderPending = false;
 
 // ------------------------------------------------------------------ helpers
 
@@ -1101,6 +1118,341 @@ new ResizeObserver((entries) => {
   }
 }).observe(detailPane);
 
+// --------------------------------------------------------------- daily graph
+
+const MONTHS = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+function dailyDateLabel(day, long) {
+  const date = new Date(`${day}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) {
+    return day;
+  }
+  const label = `${MONTHS[date.getUTCMonth()]} ${date.getUTCDate()}`;
+  return long ? `${label}, ${date.getUTCFullYear()}` : label;
+}
+
+function buildDailyPoints(days) {
+  if (!Array.isArray(days) || !days.length) {
+    return [];
+  }
+  const counts = new Map();
+  for (const entry of days) {
+    const day = String(entry.d || "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+      continue;
+    }
+    counts.set(day, (counts.get(day) || 0) + (Number(entry.n) || 0));
+  }
+  const keys = Array.from(counts.keys()).sort();
+  if (!keys.length) {
+    return [];
+  }
+  const points = [];
+  const end = Date.parse(`${keys[keys.length - 1]}T00:00:00Z`);
+  for (let time = Date.parse(`${keys[0]}T00:00:00Z`); time <= end;
+       time += 86400000) {
+    const day = new Date(time).toISOString().slice(0, 10);
+    points.push({ day, n: counts.get(day) || 0 });
+  }
+  return points;
+}
+
+function niceTick(value) {
+  if (!(value > 0)) {
+    return 1;
+  }
+  const power = Math.pow(10, Math.floor(Math.log10(value)));
+  const unit = value / power;
+  const nice = unit <= 1 ? 1
+    : unit <= 2 ? 2
+    : unit <= 2.5 ? 2.5
+    : unit <= 5 ? 5
+    : 10;
+  return Math.max(1, nice * power);
+}
+
+function drawDailyChart() {
+  const points = (dailyData && dailyData.points) || [];
+  const hover = dailyGeom ? dailyGeom.hover : -1;
+  if (!points.length) {
+    dailyGeom = null;
+    dailyChart.hidden = true;
+    dailyEmpty.hidden = false;
+    dailyEmpty.textContent = "No newly discovered servers recorded yet.";
+    return;
+  }
+  dailyChart.hidden = false;
+  dailyEmpty.hidden = true;
+
+  const { ctx, w, h, text } = chartSetup(dailyChart, 320);
+  const left = 54;
+  const right = 14;
+  const top = 18;
+  const bottom = 30;
+  const pw = Math.max(1, w - left - right);
+  const ph = Math.max(1, h - top - bottom);
+  let peakRaw = 0;
+  for (const point of points) {
+    peakRaw = Math.max(peakRaw, point.n);
+  }
+  let steps;
+  let peak;
+  if (peakRaw <= 5) {
+    steps = Math.max(1, Math.round(peakRaw));
+    peak = steps;
+  } else {
+    steps = 5;
+    peak = Math.max(1, Math.round(niceTick(peakRaw / steps) * steps));
+  }
+  const mid = "rgba(128,128,128,0.4)";
+
+  ctx.font = "11px ui-monospace, monospace";
+  ctx.textBaseline = "middle";
+  for (let g = 0; g <= steps; g += 1) {
+    const value = (peak * g) / steps;
+    const y = top + ph - (ph * g) / steps;
+    ctx.strokeStyle = mid;
+    ctx.globalAlpha = g === 0 ? 0.8 : 0.45;
+    ctx.beginPath();
+    ctx.moveTo(left, y + 0.5);
+    ctx.lineTo(left + pw, y + 0.5);
+    ctx.stroke();
+    ctx.globalAlpha = 0.75;
+    ctx.fillStyle = text;
+    ctx.textAlign = "right";
+    const label = Number.isInteger(value)
+      ? value.toLocaleString()
+      : value.toFixed(1);
+    ctx.fillText(label, left - 5, y);
+  }
+  ctx.globalAlpha = 1;
+
+  const slot = pw / points.length;
+  const gap = slot >= 6 ? Math.min(2, slot * 0.2) : slot >= 2 ? 1 : 0;
+  const barW = Math.max(0.75, slot - gap);
+  for (let i = 0; i < points.length; i += 1) {
+    const point = points[i];
+    if (!point.n) {
+      continue;
+    }
+    const barH = (point.n / peak) * ph;
+    const x = left + i * slot + (slot - barW) / 2;
+    const y = top + ph - barH;
+    ctx.fillStyle = i === hover ? CHART_COLORS[2] : CHART_COLORS[0];
+    ctx.fillRect(x, y, barW, barH);
+  }
+
+  const maxLabels = Math.max(2, Math.floor(pw / 64));
+  const labelStep = Math.max(1, Math.ceil(points.length / maxLabels));
+  ctx.fillStyle = text;
+  ctx.globalAlpha = 0.7;
+  ctx.textBaseline = "alphabetic";
+  for (let i = 0; i < points.length; i += labelStep) {
+    const x = left + (i + 0.5) * slot;
+    ctx.textAlign = "center";
+    ctx.fillText(dailyDateLabel(points[i].day), x, h - 9);
+  }
+  if ((points.length - 1) % labelStep !== 0) {
+    ctx.textAlign = "right";
+    ctx.fillText(dailyDateLabel(points[points.length - 1].day),
+                 left + pw, h - 9);
+  }
+  ctx.globalAlpha = 1;
+
+  dailyGeom = { left, top, pw, ph, points, slot, barW, hover };
+}
+
+function scheduleDailyRender() {
+  if (dailyRenderPending) {
+    return;
+  }
+  dailyRenderPending = true;
+  requestAnimationFrame(() => {
+    dailyRenderPending = false;
+    if (currentView === "daily") {
+      drawDailyChart();
+    }
+  });
+}
+
+function dailyIndexAt(clientX) {
+  if (!dailyGeom) {
+    return -1;
+  }
+  const rect = dailyChart.getBoundingClientRect();
+  const x = clientX - rect.left;
+  if (x < dailyGeom.left || x > dailyGeom.left + dailyGeom.pw) {
+    return -1;
+  }
+  const index = Math.floor((x - dailyGeom.left) / dailyGeom.slot);
+  return index >= 0 && index < dailyGeom.points.length ? index : -1;
+}
+
+function showDailyTip(index, clientX, clientY) {
+  if (!dailyGeom || index < 0 || index >= dailyGeom.points.length) {
+    dailyTip.hidden = true;
+    return;
+  }
+  const point = dailyGeom.points[index];
+  dailyTip.textContent =
+    `${dailyDateLabel(point.day, true)} — ${plural(point.n, "new server")}`;
+  dailyTip.hidden = false;
+  const rect = dailyChart.parentElement.getBoundingClientRect();
+  const width = dailyTip.offsetWidth || 160;
+  const x = Math.max(4, Math.min(rect.width - width - 4,
+                                  clientX - rect.left + 10));
+  const y = Math.max(4, clientY - rect.top - 28);
+  dailyTip.style.left = `${x}px`;
+  dailyTip.style.top = `${y}px`;
+}
+
+function addDailyStat(label, value) {
+  const span = document.createElement("span");
+  span.append(`${label}: `);
+  const strong = document.createElement("b");
+  strong.textContent = value;
+  span.appendChild(strong);
+  dailyStats.appendChild(span);
+}
+
+function renderDaily() {
+  if (!dailyData) {
+    return;
+  }
+  const points = dailyData.points;
+  const active = points.filter((point) => point.n > 0).length;
+  dailyStats.replaceChildren();
+  dailySubtitle.textContent = points.length
+    ? `${active} of ${plural(points.length, "day")} had new servers`
+    : "";
+  if (points.length) {
+    const average = dailyData.total / points.length;
+    addDailyStat("Total", dailyData.total.toLocaleString());
+    addDailyStat("Peak", `${dailyData.peak.toLocaleString()} on ` +
+                         dailyDateLabel(dailyData.peakDay, true));
+    addDailyStat("Average", average.toLocaleString(undefined, {
+      maximumFractionDigits: 1,
+    }));
+    addDailyStat("First day", dailyDateLabel(points[0].day, true));
+    addDailyStat("Latest", dailyDateLabel(points[points.length - 1].day, true));
+  }
+  dailyTitle.textContent = "NEW SERVERS FOUND PER DAY";
+  drawDailyChart();
+}
+
+function loadDaily(prefix = "") {
+  if (!mc) {
+    return;
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(mc.dailyNew());
+  } catch (error) {
+    parsed = null;
+  }
+  if (!parsed || !Array.isArray(parsed.days)) {
+    parsed = { days: [], total: 0 };
+  }
+  const points = buildDailyPoints(parsed.days);
+  let total = 0;
+  let peak = 0;
+  let peakDay = "";
+  for (const point of points) {
+    total += point.n;
+    if (point.n > peak) {
+      peak = point.n;
+      peakDay = point.day;
+    }
+  }
+  dailyData = {
+    points,
+    total: Number(parsed.total) || total,
+    peak,
+    peakDay,
+  };
+  dailyTip.hidden = true;
+  renderDaily();
+  if (!points.length) {
+    setStatus(`${prefix}No newly discovered servers recorded.`);
+    return;
+  }
+  const active = points.filter((point) => point.n > 0).length;
+  setStatus(`${prefix}${plural(total, "server")} discovered across ` +
+            `${plural(active, "day")} | ` +
+            `${dailyDateLabel(points[0].day, true)} – ` +
+            `${dailyDateLabel(points[points.length - 1].day, true)}`);
+}
+
+function setView(view) {
+  const daily = view === "daily";
+  if (currentView === (daily ? "daily" : "table")) {
+    return;
+  }
+  currentView = daily ? "daily" : "table";
+  tableView.hidden = daily;
+  dailyView.hidden = !daily;
+  tableViewTab.classList.toggle("active", !daily);
+  dailyViewTab.classList.toggle("active", daily);
+  tableViewTab.setAttribute("aria-selected", String(!daily));
+  dailyViewTab.setAttribute("aria-selected", String(daily));
+  searchInput.hidden = daily;
+  copyBtn.hidden = daily;
+  if (offlineToggle) {
+    offlineToggle.hidden = daily;
+  }
+  dailyTip.hidden = true;
+  if (daily) {
+    if (mc) {
+      loadDaily();
+    } else {
+      dailySubtitle.textContent = "Loading database…";
+    }
+  } else {
+    setStatus(`${rowCount} of ${totalCount} servers`);
+    scheduleRender();
+  }
+}
+
+tableViewTab.addEventListener("click", () => setView("table"));
+dailyViewTab.addEventListener("click", () => setView("daily"));
+
+dailyChart.addEventListener("mousemove", (event) => {
+  if (!dailyGeom) {
+    return;
+  }
+  const index = dailyIndexAt(event.clientX);
+  if (index === dailyGeom.hover) {
+    if (index >= 0) {
+      showDailyTip(index, event.clientX, event.clientY);
+    }
+    return;
+  }
+  dailyGeom.hover = index;
+  scheduleDailyRender();
+  if (index >= 0) {
+    showDailyTip(index, event.clientX, event.clientY);
+  } else {
+    dailyTip.hidden = true;
+  }
+});
+
+dailyChart.addEventListener("mouseleave", () => {
+  dailyTip.hidden = true;
+  if (dailyGeom && dailyGeom.hover >= 0) {
+    dailyGeom.hover = -1;
+    scheduleDailyRender();
+  }
+});
+
+new ResizeObserver(() => {
+  if (currentView === "daily") {
+    scheduleDailyRender();
+  }
+}).observe(dailyView);
+
 // ------------------------------------------------------------------- table
 
 function buildHeader() {
@@ -1476,7 +1828,12 @@ async function refreshDatabase() {
   setStatus("Reloading servers.db…");
   try {
     await loadDatabase();
+    // Keep the table's query/sort state current even when the daily graph
+    // is the visible view.
     applySearch("Reloaded: ");
+    if (currentView === "daily") {
+      loadDaily("Reloaded: ");
+    }
   } catch (error) {
     setStatus(`Refresh failed: ${String(error)}`);
   } finally {
@@ -1502,6 +1859,7 @@ document.addEventListener("keydown", (event) => {
   const key = event.key.toLowerCase();
   if ((event.ctrlKey || event.metaKey) && key === "f") {
     event.preventDefault();
+    setView("table");
     searchInput.focus();
     searchInput.select();
     return;
@@ -1517,12 +1875,12 @@ async function boot() {
     setStatus("Starting WebAssembly…");
     if (typeof createCore !== "function") {
       // The script tag failed or was blocked; try once more explicitly.
-      await loadScript("core.js?v=17-retry");
+      await loadScript(`core.js?v=${ASSET_VERSION}-retry`);
     }
     if (typeof createCore !== "function") {
       let detail = "";
       try {
-        const probe = await fetch(assetUrl("core.js?v=17-probe"), { cache: "no-store" });
+        const probe = await fetch(assetUrl(`core.js?v=${ASSET_VERSION}-probe`), { cache: "no-store" });
         const body = await probe.text();
         detail = ` — ${probe.status}, ${probe.headers.get("content-type") || "no content-type"}, ${body.length} bytes`;
       } catch (probeError) {
@@ -1534,7 +1892,7 @@ async function boot() {
       );
     }
     core = await createCore({
-      locateFile: (file) => assetUrl(file) + "?v=17",
+      locateFile: (file) => assetUrl(file) + `?v=${ASSET_VERSION}`,
       print: () => {},
       printErr: () => {},
     });
@@ -1550,6 +1908,7 @@ async function boot() {
       cell: core.cwrap("mc_cell", "string", ["number", "number"]),
       detail: core.cwrap("mc_detail", "string", ["number"]),
       history: core.cwrap("mc_history", "string", ["string"]),
+      dailyNew: core.cwrap("mc_daily_new", "string", []),
       ip: core.cwrap("mc_ip", "string", ["number"]),
     };
 
@@ -1561,9 +1920,13 @@ async function boot() {
     showHelp();
     renderRows();
     setStatus(`${totalCount} servers | loaded in ${mc.loadMs()} ms`);
+    if (currentView === "daily") {
+      loadDaily();
+    }
     // Only focus the search box on devices with a real pointer. Programmatic
     // focus on a phone can raise the keyboard before the user asks for it.
-    if (window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
+    if (currentView === "table" &&
+        window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
       searchInput.focus();
     }
   } catch (error) {

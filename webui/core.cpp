@@ -1194,6 +1194,42 @@ std::string history_text(const std::string &ip) {
     return out;
 }
 
+// Daily counts of servers whose first sighting falls on each UTC civil day.
+// The viewer fills in the gaps between the first and last day itself.
+std::string daily_new_text() {
+    std::string out = "{\"days\":[";
+    bool first = true;
+    long long total = 0;
+    if (g_db) {
+        // ``servers`` is a view, so table_exists() must not be used here.
+        sqlite3_stmt *stmt = nullptr;
+        const char *sql =
+            "SELECT date(first_seen, 'unixepoch') AS day, COUNT(*)"
+            " FROM servers WHERE first_seen > 0"
+            " GROUP BY day ORDER BY day";
+        if (sqlite3_prepare_v2(g_db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                const unsigned char *day = sqlite3_column_text(stmt, 0);
+                if (!day || !*day) {
+                    continue;
+                }
+                if (!first) {
+                    out += ',';
+                }
+                first = false;
+                long long count = sqlite3_column_int64(stmt, 1);
+                out += "{\"d\":\"" +
+                       json_escape(reinterpret_cast<const char *>(day)) +
+                       "\",\"n\":" + std::to_string(count) + "}";
+                total += count;
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+    out += "],\"total\":" + std::to_string(total) + "}";
+    return out;
+}
+
 std::string detail_text(const Row &row) {
     std::string out;
     out.reserve(512);
@@ -1438,6 +1474,12 @@ const char *mc_detail(int index) {
 EMSCRIPTEN_KEEPALIVE
 const char *mc_history(const char *ip) {
     g_scratch = history_text(ip ? ip : "");
+    return g_scratch.c_str();
+}
+
+EMSCRIPTEN_KEEPALIVE
+const char *mc_daily_new(void) {
+    g_scratch = daily_new_text();
     return g_scratch.c_str();
 }
 
