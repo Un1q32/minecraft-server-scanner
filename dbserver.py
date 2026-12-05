@@ -63,9 +63,9 @@ gzip is the fallback).
 
   Send ``"leave": true`` for an immediate clean-shutdown unregister.
 
-* ``POST /api/sync`` ``{"servers": [...], "since": <ts>, "format": 6}``
+* ``POST /api/sync`` ``{"servers": [...], "since": <ts>, "format": 8}``
   merges the upload, then returns rows with ``last_seen > since``. Formats
-  older than 6 are rejected with HTTP 409 so every node updates its
+  older than 8 are rejected with HTTP 409 so every node updates its
   scanner/database before syncing again::
 
       {"servers": [...deltas...], "now": T, "merged": M, "total": N}
@@ -87,10 +87,10 @@ gzip is the fallback).
        "history_seq": N, "player_seq": N, "has_history": true}
 
   Each history row carries its sampled ``players`` roster blob.  The
-  separate ``players`` event list remains only for old clients; their
-  events are folded into the matching history row's blob.
-  A missing endpoint on older servers is treated as "history unsupported";
-  clients keep their rows unsynced for a later server upgrade.
+  separate ``players`` event list is accepted for wire compatibility but is
+  empty for current clients.
+  A missing endpoint on an outdated server is treated as "history
+  unsupported"; clients keep their rows unsynced until the server updates.
 
 * ``GET  /api/notes/db``             -> consistent SQLite snapshot of the
   separate notes database (same auth/compression as ``/api/db``).
@@ -311,7 +311,7 @@ def _safe_sql_ident(name):
 
 
 def _add_column_if_missing(con, column, ddl):
-    """Migration helper; see _safe_sql_ident (migrations are not user input)."""
+    """Schema helper; see _safe_sql_ident (identifiers are not user input)."""
     try:
         column = _safe_sql_ident(column)
         ddl = str(ddl or "")
@@ -347,7 +347,7 @@ def init_db(db_path):
     cleanup_stale_snapshots(db_path)
     con = db_connect(db_path)
     try:
-        # Creates the current state table/history, or migrates an older DB.
+        # Creates the current state table/history; older DBs are rejected.
         db_format.ensure_format(con)
         base = db_format.base_table(con)
         # Transport cursor for sync: every insert/change gets a fresh seq, so
@@ -372,7 +372,7 @@ def init_db(db_path):
         db_format.ensure_view(con, recreate=added)
         con.commit()
         # Server DBs live on a fast host; reclaim pages freed by index
-        # migration there.  Do not do this in the shared helper: scanner
+        # maintenance there.  Do not do this in the shared helper: scanner
         # nodes (Raspberry Pi/SD cards) would stall at sync startup.
         db_format.vacuum_if_bloated(con)
     finally:
@@ -1333,6 +1333,22 @@ class Handler(BaseHTTPRequestHandler):
             remaining -= len(chunk)
         return b"".join(chunks)
 
+    def _require_download_format(self):
+        """Reject snapshot downloads from clients that predate this format."""
+        try:
+            client_format = int(self.headers.get("X-DB-Format", "") or 0)
+        except Exception:
+            client_format = 0
+        if client_format >= db_format.CURRENT_FORMAT:
+            return True
+        self._send_json(409, {
+            "error": (f"shared DB format {db_format.CURRENT_FORMAT} required; "
+                      "update the scanner before downloading"),
+            "format": db_format.CURRENT_FORMAT,
+            "client_format": client_format,
+        })
+        return False
+
     def _require_sync_format(self, payload):
         """Reject sync clients that predate the current DB format."""
         try:
@@ -1562,17 +1578,23 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/db":
             if not self._require_auth(b""):
                 return
+            if not self._require_download_format():
+                return
             self._send_sqlite_snapshot(
                 self.server.db_path, "servers.db")
             return
         if parsed.path == "/api/notes/db":
             if not self._require_auth(b""):
                 return
+            if not self._require_download_format():
+                return
             self._send_sqlite_snapshot(
                 self.server.notes_db_path, "servers-notes.sqlite3")
             return
         if parsed.path in ("/api/health", "/api/servers"):
             if not self._require_auth(b""):
+                return
+            if parsed.path == "/api/servers" and not self._require_download_format():
                 return
             if parsed.path == "/api/health":
                 with self._db_guard(5.0) as locked:
@@ -1928,15 +1950,6 @@ class Handler(BaseHTTPRequestHandler):
                 "now": _utcnow(),
             })
             return
-        # A missing format means a legacy client (format 1); new clients
-        # send 2. Rows are converted at this boundary either way.
-        try:
-            client_format = int(payload.get("format", 1) or 1)
-        except Exception:
-            client_format = 1
-        # Format 2 and 3 share the row wire shape; anything unknown is a
-        # legacy caller and gets the format-1 compatibility payload.
-        client_format = 2 if client_format >= 2 else 1
         incoming = payload.get("servers", [])
         if not isinstance(incoming, list) or len(incoming) > MAX_SERVERS_PER_REQUEST:
             self._send_json(400, {"error": "bad 'servers' list"})
@@ -1983,7 +1996,7 @@ class Handler(BaseHTTPRequestHandler):
                         "SELECT * FROM servers WHERE last_seen > ?"
                         " ORDER BY last_seen ASC LIMIT ?",
                         (since, page_limit))
-                deltas = [db_format.row_for_format(dict(r), client_format)
+                deltas = [db_format.normalize_row(dict(r))
                           for r in cur.fetchall()]
                 if not seen_names:
                     for row in deltas:
@@ -1997,7 +2010,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, {"servers": deltas, "now": _utcnow(),
                               "merged": merged, "total": total,
                               "format": db_format.CURRENT_FORMAT,
-                              "client_format": client_format,
+                              "client_format": db_format.CURRENT_FORMAT,
                               "has_seq": True})
 
 
@@ -2035,7 +2048,11 @@ def main(argv=None):
         sys.stdout.reconfigure(line_buffering=True)
     except Exception:
         pass
-    init_db(args.db)
+    try:
+        init_db(args.db)
+    except db_format.UnsupportedFormatError as exc:
+        print(f"error: {exc}", file=sys.stderr, flush=True)
+        return 2
     web_db_zst = args.web_db_zst
     if args.no_web_db_zst:
         web_db_zst = ""

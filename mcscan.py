@@ -1244,6 +1244,12 @@ def main(argv=None):
     install_signal_handlers()
     try:
         scanner.init_server_db()
+    except db_format.UnsupportedFormatError as exc:
+        if not (args.download_db or args.init_db is not None
+                or args.import_prism is not None):
+            print(f"error: {exc}", flush=True)
+            return 2
+        print(f"warning: {exc}; use --download-db to replace it", flush=True)
     except Exception as exc:
         print(f"warning: DB init failed: {exc}")
     try:

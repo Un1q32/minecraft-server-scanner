@@ -284,7 +284,7 @@ shares `servers.db`, `netdb.json`, `exclude.conf`, and `ignore.txt`.
 The CLI can run under PyPy; install `pycryptodome` for authenticated
 whitelist probes. The Qt GUI itself still requires CPython, because
 PySide6 does not support PyPy. If PyPy's sqlite3 rejects a fresh database
-migration, create or migrate that database with CPython first.
+creation, create it with CPython first.
 
 
     python mcscan.py --init-db URL TOKEN    # save shared-DB creds to netdb.json
@@ -292,7 +292,7 @@ migration, create or migrate that database with CPython first.
     python mcscan.py --sync                  # sync shared DB (auto-full-download if local DB is missing)
     python mcscan.py --sync --sync-upload-only  # publish only; skip history/notes/names download
     python mcscan.py --download-db           # replace local servers + notes DBs from the shared DB
-    python mcscan.py --vacuum-db             # compact the local servers.db after index migrations
+    python mcscan.py --vacuum-db             # compact the local servers.db
     python mcscan.py --dedupe                # merge same-host duplicate ports, then compact
     python mcscan.py --prune-activity        # drop >4-day sightings and thin dense points
     python mcscan.py --scan 1.0.0.0/8 AS13335  # scan, print hits live, then sync
@@ -878,75 +878,21 @@ SQLite checkpoint can still make a main-file/WAL pair inconsistent.
 `servers.db` and the shared DB use format 8, marked with
 `PRAGMA user_version=8`.
 
-Format 8 replaces `server_history.ip_port` with a compact integer
-`server_id`. `server_ids` maps each `ip_port` to its id once; the `servers`
-view joins through it so `first_seen`, `last_seen`, and `ip_port` stay
-unchanged. The migration preserves every history row and fails rather than
-dropping any if a mapping is missing.
+`server_history` stores a compact integer `server_id` plus `seen_at` as
+integer epoch seconds. `server_ids` maps each `ip_port` to its id once; the
+`servers` view joins through it so `first_seen`, `last_seen`, and `ip_port`
+stay unchanged. Each history row carries its sampled `players` blob:
+activity names separated by `\x1f`, sorted, deduplicated, capped at 500.
 
-Format 7 stores `server_history.seen_at` as integer epoch seconds.
-Sub-second precision is discarded. Rows that collapse onto the same second
-are merged: player blobs are unioned, the highest player counts are kept, and
-the row stays unsynced if any member needed uploading. The one-time migration
-rebuilds and vacuums the history table. As with other format bumps, update
-all scanners before syncing with the shared server.
+Old database formats are not converted. A database whose
+`PRAGMA user_version` is not 8 is rejected at startup, and sync/download
+requests from older scanners are rejected with HTTP 409. Replace an old
+local database with `mcscan.py --download-db` (or recreate it), and update
+all nodes before syncing with the shared server.
 
-Format 6 keeps the format-5 schema and adds `server_state.online`: `1` when
-the most recent scan attempt reached the server, `0` when that attempt timed
-out, was refused, or otherwise failed. A row is only marked offline after a
-real attempt against that exact IP and port, so walking past a server in a
-masscan sweep does not turn it off; an explicit rescan, monitor cycle, or
-other handshake that fails does. A failed status handshake is not retried
-inline: continuous mode queues it for the slower verification phase, and
-`mcscan.py --rescan` makes one verification pass at one quarter of the
-normal worker count and twice the normal timeout before marking it offline.
-Failed attempts also zero
-`players_online` and clear `players_now`, so an offline row does not keep
-advertising players; `players_ever` is kept. They still do not add history
-points or move `last_seen` (which remains the last successful sighting).
-
-Format 5 kept the format-4 schema but enabled the 4-day activity-retention
-policy. Converting a format-4 database runs the activity prune as part of
-the migration (drop >4-day sightings, thin remaining points to 5/30
-minutes) and vacuums it. The shared server rejects `/api/sync` and
-`/api/history/sync` requests from older formats, so clients must update
-their scanner and download the new database before syncing again.
-
-Changes from format 3 (the format-4 schema):
-
-- `player_history` is gone. Each `server_history` row carries a `players`
-  blob: sampled activity names separated by `\x1f`, sorted, deduplicated,
-  capped at 500. A sighting with no sampled names stores `NULL`.
-- Format-3 databases are converted once: every `(ip_port, seen_at)` group
-  in `player_history` is folded into the matching `server_history.players`
-  blob, then `player_history` is dropped and the database is vacuumed.
-- The roster blob stores only real activity names; `§`/emoji/control/ad
-  names and `Anonymous Player` are filtered out. `players_now` and
-  `players_ever` in `server_state` still keep `Anonymous Player`.
-
-Changes from format 2:
-
-- The dedicated `first_seen` and `last_seen` columns are gone. The writable
-  table is `server_state`; the read-only view `servers` adds them back as
-  `MIN(seen_at)` / `MAX(seen_at)` over `server_history`, so existing
-  queries and viewers keep working.
-- Format-2 databases are converted once: `first_seen` becomes a history
-  point and `last_seen` becomes another. The current online count/roster is
-  attached to the last point; the every-seen names are attached to the
-  first point. If both timestamps are the same, one point holds both.
-
-Changes from format 1:
-
-- `cracked` is an integer state instead of a display string:
-  `0` = No, `1` = Yes, `NULL` = unset/unknown. Legacy
-  `Yes (cached)` and `Yes (heuristic)` become `1`; an empty legacy value
-  becomes `NULL`.
-- `host` is `NULL`; it is redundant with `ip_port` and is derived when
-  needed.
-- Empty `players_now` and `players_ever` lists are `NULL` instead of `"[]"`.
-
-Existing local and server databases are converted once on startup, then
-`VACUUM`ed.
+`cracked` is an integer state: `0` = No, `1` = Yes, `NULL` =
+unset/unknown. `host` is `NULL` because it is redundant with `ip_port`.
+Empty `players_now` and `players_ever` lists are stored as `NULL`.
 
 Both local and shared databases have one history table: `server_history`
 (one row per sighting, including its roster blob). Format 8 stores a compact

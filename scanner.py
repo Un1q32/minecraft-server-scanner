@@ -661,7 +661,7 @@ def init_server_db():
     with _SERVER_DB_LOCK:
         con = _server_db_connect()
         try:
-            # Creates/migrates the current base table and the derived servers view.
+            # Creates or validates the current base table and servers view.
             db_format.ensure_format(con)
             added = _add_column_if_missing(con, "server_state", "needs_sync",
                                           "INTEGER DEFAULT 1")
@@ -2289,17 +2289,21 @@ def netdb_get_credentials():
 
 
 def _netdb_server_format(url, token, timeout=None):
-    """Advertised server DB format; legacy servers (and failures) are 1."""
+    """Return the shared server's DB format, rejecting outdated servers."""
     global NETDB_SERVER_COMPRESSED_REQUESTS
+    health = _netdb_request(url.rstrip("/") + "/api/health", token,
+                            method="GET", timeout=timeout)
     try:
-        health = _netdb_request(url.rstrip("/") + "/api/health", token,
-                                method="GET", timeout=timeout)
-        NETDB_SERVER_COMPRESSED_REQUESTS = bool(
-            health.get("compressed_requests"))
-        return 2 if int(health.get("format", 1) or 1) >= 2 else 1
+        fmt = int(health.get("format", 0) or 0)
     except Exception:
-        NETDB_SERVER_COMPRESSED_REQUESTS = False
-        return 1
+        fmt = 0
+    if fmt < db_format.CURRENT_FORMAT:
+        raise ConnectionError(
+            f"shared DB format {db_format.CURRENT_FORMAT} required; "
+            "update the server before syncing")
+    NETDB_SERVER_COMPRESSED_REQUESTS = bool(
+        health.get("compressed_requests"))
+    return fmt
 
 
 def netdb_download_all(url, token, timeout=None):
@@ -2326,7 +2330,7 @@ def netdb_download_all(url, token, timeout=None):
             now = float(resp.get("now", now) or now)
         except Exception:
             pass
-        batch = [db_format.row_for_format(r, db_format.CURRENT_FORMAT)
+        batch = [db_format.normalize_row(r)
                  for r in (resp.get("servers") or [])
                  if isinstance(r, dict)]
         if not batch:
@@ -2569,6 +2573,7 @@ def _netdb_download_db(url, token, endpoint, target_file, prepare,
         headers = {
             "User-Agent": "MC-Scanner",
             "Accept-Encoding": NETDB_ACCEPT_ENCODING,
+            "X-DB-Format": str(db_format.CURRENT_FORMAT),
         }
         headers.update(_netdb_auth_headers("GET", path, b"", token))
         req = urllib.request.Request(url + endpoint, headers=headers,
@@ -2950,15 +2955,11 @@ def netdb_sync_once(url, token, timeout=None, history_download=True,
     cfg = netdb_load_config()
     since = cfg.get("last_sync", 0) or 0
     last_seq = cfg.get("last_seq", 0) or 0
-    server_format = _netdb_server_format(url, token, timeout=timeout)
+    _netdb_server_format(url, token, timeout=timeout)
     compress_requests = NETDB_SERVER_COMPRESSED_REQUESTS
 
     def post(servers, cursor, cursor_seq=None):
-        if servers and server_format >= 2:
-            wire_rows = servers
-        else:
-            wire_rows = [db_format.row_for_format(r, server_format)
-                         for r in servers]
+        wire_rows = servers
         payload = {"servers": wire_rows, "since": cursor,
                    "limit": NETDB_SERVER_PAGE,
                    "format": db_format.CURRENT_FORMAT,
@@ -3023,7 +3024,7 @@ def netdb_sync_once(url, token, timeout=None, history_download=True,
         batch = resp.get("servers", []) if isinstance(resp, dict) else []
         if not batch:
             break
-        batch = [db_format.row_for_format(r, db_format.CURRENT_FORMAT)
+        batch = [db_format.normalize_row(r)
                  for r in batch if isinstance(r, dict)]
         if not seen_names_download:
             for r in batch:
