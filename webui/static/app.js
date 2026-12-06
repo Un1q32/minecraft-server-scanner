@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "22";
+const ASSET_VERSION = "23";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -1212,6 +1212,24 @@ function niceTick(value) {
   return Math.max(1, Math.round(nice * power));
 }
 
+function niceRange(minValue, maxValue, targetSteps = 5) {
+  let low = Math.max(0, Number(minValue) || 0);
+  let high = Math.max(low, Number(maxValue) || 0);
+  if (high === low) {
+    const pad = Math.max(1, Math.round(high * 0.01));
+    low = Math.max(0, low - pad);
+    high += pad;
+  }
+  const step = Math.max(1, niceTick((high - low) / targetSteps));
+  const bottom = Math.max(0, Math.round(low));
+  const steps = Math.max(1, Math.ceil((high - bottom) / step));
+  return {
+    bottom,
+    top: bottom + step * steps,
+    steps,
+  };
+}
+
 function drawDailyChart() {
   const points = (dailyData && dailyData.points) || [];
   const hover = dailyGeom ? dailyGeom.hover : -1;
@@ -1436,25 +1454,21 @@ function drawOnlineChart() {
   const bottom = 30;
   const pw = Math.max(1, w - left - right);
   const ph = Math.max(1, h - top - bottom);
-  let peakRaw = 0;
+  let minRaw = Infinity;
+  let maxRaw = 0;
   for (const point of points) {
-    peakRaw = Math.max(peakRaw, point.online);
+    minRaw = Math.min(minRaw, point.online);
+    maxRaw = Math.max(maxRaw, point.online);
   }
-  let steps;
-  let peak;
-  if (peakRaw <= 5) {
-    steps = Math.max(1, Math.round(peakRaw));
-    peak = steps;
-  } else {
-    steps = 5;
-    peak = Math.max(1, Math.round(niceTick(peakRaw / steps) * steps));
-  }
+  const { bottom: valueMin, top: valueMax, steps } =
+    niceRange(minRaw, maxRaw);
+  const valueSpan = Math.max(1, valueMax - valueMin);
   const mid = "rgba(128,128,128,0.4)";
 
   ctx.font = "11px ui-monospace, monospace";
   ctx.textBaseline = "middle";
   for (let g = 0; g <= steps; g += 1) {
-    const value = (peak * g) / steps;
+    const value = valueMin + (valueSpan * g) / steps;
     const y = top + ph - (ph * g) / steps;
     ctx.strokeStyle = mid;
     ctx.globalAlpha = g === 0 ? 0.8 : 0.45;
@@ -1482,7 +1496,10 @@ function drawOnlineChart() {
   }
   const span = Math.max(1, t1 - t0);
   const xAt = (t) => left + (((t - t0) / span) * pw);
-  const yAt = (value) => top + ph - Math.min(1, value / peak) * ph;
+  const yAt = (value) => {
+    const ratio = (value - valueMin) / valueSpan;
+    return top + ph - Math.max(0, Math.min(1, ratio)) * ph;
+  };
   const base = top + ph;
 
   if (points.length > 1) {

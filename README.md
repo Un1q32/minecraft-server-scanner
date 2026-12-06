@@ -778,10 +778,11 @@ table, so discovery counts stay accurate even after the four-day activity
 history is pruned.
 
 The **Online / hour** tab graphs the shared server's hourly snapshots of
-how many known servers were marked online and the total server count.
-Hover a point for its local time and exact numbers. A local scanner
-database has no samples until it is downloaded from a shared server that
-records them (for example with `mcscan.py --download-db`).
+how many known servers were marked online and the total server count. The
+y-axis starts near the lowest recorded value so small hourly changes stay
+visible. Hover a point for its local time and exact numbers. A local
+scanner database has no samples until it is downloaded from a shared server
+that records them (for example with `mcscan.py --download-db`).
 
 The page loads the database into `webui/static/core.wasm`, a small
 Emscripten/SQLite build, so filtering, sorting and formatting run in the
