@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "23";
+const ASSET_VERSION = "24";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -1167,6 +1167,10 @@ function dailyDateLabel(day, long) {
   return long ? `${label}, ${date.getUTCFullYear()}` : label;
 }
 
+// Earlier first_seen data contains a one-day spike that dominates the
+// chart, so the daily graph starts after it.
+const DAILY_GRAPH_MIN_DAY = "2026-12-02";
+
 function buildDailyPoints(hours) {
   if (!Array.isArray(hours) || !hours.length) {
     return [];
@@ -1194,7 +1198,7 @@ function buildDailyPoints(hours) {
     const day = new Date(time).toISOString().slice(0, 10);
     points.push({ day, n: counts.get(day) || 0 });
   }
-  return points;
+  return points.filter((point) => point.day >= DAILY_GRAPH_MIN_DAY);
 }
 
 function niceTick(value) {
