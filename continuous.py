@@ -82,9 +82,9 @@ DENSE_IP_SERVERS = 8            # slash32c: only IPs with this many servers
 OFFLINE_RESCAN_MAX = 10000      # offline hosts merged into an online rescan
 OFFLINE_RESCAN_MAX_IDLE = 40000 # offline hosts when no online rescan is due
 OFFLINE_RESCAN_FRESH_SHARE = 0.25   # quota for offline rows seen in the last day
-OFFLINE_RESCAN_RECENT_SHARE = 0.65  # quota for 1-7 day old offline rows
+OFFLINE_RESCAN_RECENT_SHARE = 0.25  # quota for 1-3 day old offline rows
 OFFLINE_RESCAN_OLDER_SHARE = 0.10   # guaranteed quota for older offline rows
-OFFLINE_RESCAN_RECENT_AGE = 7 * 86400
+OFFLINE_RESCAN_RECENT_AGE = 3 * 86400
 OFFLINE_RESCAN_FRESH_AGE = 86400
 MISSING_VERIFY_MAX = 1000       # known online hosts checked after a sweep
 STALE_VERIFY_AFTER = 3600       # online rows older than this are verified too
@@ -429,10 +429,10 @@ def _sample_offline(offline_targets, cap, now=None):
     """Newest-biased offline sample -> (keys, fresh, recent, older).
 
     ``offline_targets`` is ``[(key, last_seen), ...]``.  The quota is 25%
-    from the last day, 65% from the previous six days, and a guaranteed 10%
-    from older rows.  Any unused capacity is filled freshest first.  Within
-    each bucket the choice is random, so no single host can monopolise the
-    queue.
+    from the last day, 25% from 1-3 days ago, and a guaranteed 10% from
+    older rows.  Remaining capacity is filled freshest first, so with enough
+    fresh candidates the effective split is 65% / 25% / 10%.  Within each
+    bucket the choice is random, so no single host can monopolise the queue.
     """
     now = _now() if now is None else now
     fresh_cutoff = now - OFFLINE_RESCAN_FRESH_AGE
