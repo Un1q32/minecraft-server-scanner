@@ -81,8 +81,9 @@ DENSE_SUBNET_IPS = 32           # slash16b: only /16s with this many IPs
 DENSE_IP_SERVERS = 8            # slash32c: only IPs with this many servers
 OFFLINE_RESCAN_MAX = 10000      # offline hosts merged into an online rescan
 OFFLINE_RESCAN_MAX_IDLE = 40000 # offline hosts when no online rescan is due
-OFFLINE_RESCAN_RECENT_SHARE = 0.75  # quota for 1-7 day old offline rows
 OFFLINE_RESCAN_FRESH_SHARE = 0.25   # quota for offline rows seen in the last day
+OFFLINE_RESCAN_RECENT_SHARE = 0.65  # quota for 1-7 day old offline rows
+OFFLINE_RESCAN_OLDER_SHARE = 0.10   # guaranteed quota for older offline rows
 OFFLINE_RESCAN_RECENT_AGE = 7 * 86400
 OFFLINE_RESCAN_FRESH_AGE = 86400
 MISSING_VERIFY_MAX = 1000       # known online hosts checked after a sweep
@@ -428,9 +429,10 @@ def _sample_offline(offline_targets, cap, now=None):
     """Newest-biased offline sample -> (keys, fresh, recent, older).
 
     ``offline_targets`` is ``[(key, last_seen), ...]``.  The quota is 25%
-    from the last day and 75% from the previous six days; older rows only
-    fill unused capacity.  Within each bucket the choice is random, so no
-    single host can monopolise the queue.
+    from the last day, 65% from the previous six days, and a guaranteed 10%
+    from older rows.  Any unused capacity is filled freshest first.  Within
+    each bucket the choice is random, so no single host can monopolise the
+    queue.
     """
     now = _now() if now is None else now
     fresh_cutoff = now - OFFLINE_RESCAN_FRESH_AGE
@@ -446,12 +448,16 @@ def _sample_offline(offline_targets, cap, now=None):
 
     cap = max(0, int(cap))
     fresh_target = int(cap * OFFLINE_RESCAN_FRESH_SHARE)
-    fresh_n = min(len(fresh), fresh_target)
-    recent_n = min(len(recent), cap - fresh_target)
-    counts = [fresh_n, recent_n, 0]
+    recent_target = int(cap * OFFLINE_RESCAN_RECENT_SHARE)
+    older_target = int(cap * OFFLINE_RESCAN_OLDER_SHARE)
+    counts = [
+        min(len(fresh), fresh_target),
+        min(len(recent), recent_target),
+        min(len(older), older_target),
+    ]
     remaining = cap - sum(counts)
-    # Fill spare capacity from whichever bucket still has rows: freshest
-    # first, then the 1-7 day bucket, then older rows.
+    # The older bucket's 10% is already reserved above.  Give any remaining
+    # capacity to whichever bucket still has rows, freshest first.
     for i, source in enumerate((fresh, recent, older)):
         if remaining <= 0:
             break
