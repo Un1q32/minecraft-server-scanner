@@ -413,11 +413,13 @@ batch of offline candidates (10000 when online work is due, up to 40000 when
 none is) and appends them to the normal online target list, at their exact
 IP without `/20` padding. Their handshakes run in the same sweep, so
 timeouts overlap instead of forming a second wait phase. The sample is
-split across ages: 25% of the quota comes from hosts seen in the last 24
-hours, 25% from 1-3 days ago, and 50% from rows older than three days. Any
-quota a bucket cannot fill goes to the remaining buckets, freshest first.
-Within each bucket the choice is random, so a recently lost host is retried
-soon without permanently starving other candidates. This lets hosts that were falsely marked
+split across ages: up to 25% comes from the last three hours, carved out
+of the >3-day pool, with any unused part of that 25% going back to the
+>3-day pool. Another 25% comes from 3-24 hours old rows, 25% from 1-3 days,
+and the remaining 25-50% from rows older than three days. Any other quota a
+bucket cannot fill goes to the remaining buckets, freshest first. Within
+each bucket the choice is random, so a recently lost host is retried soon
+without permanently starving other candidates. This lets hosts that were falsely marked
 offline return to the online tiers instead of waiting for a round with no
 online work. Rescan rounds load only the columns they need (skipping player
 roster blobs) and leave exclude carving to masscan, so target preparation

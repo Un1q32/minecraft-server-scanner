@@ -81,11 +81,13 @@ DENSE_SUBNET_IPS = 32           # slash16b: only /16s with this many IPs
 DENSE_IP_SERVERS = 8            # slash32c: only IPs with this many servers
 OFFLINE_RESCAN_MAX = 10000      # offline hosts merged into an online rescan
 OFFLINE_RESCAN_MAX_IDLE = 40000 # offline hosts when no online rescan is due
-OFFLINE_RESCAN_FRESH_SHARE = 0.25   # quota for offline rows seen in the last day
-OFFLINE_RESCAN_RECENT_SHARE = 0.25  # quota for 1-3 day old offline rows
-OFFLINE_RESCAN_OLDER_SHARE = 0.50   # quota for offline rows older than 3 days
-OFFLINE_RESCAN_RECENT_AGE = 3 * 86400
+OFFLINE_RESCAN_VERY_FRESH_SHARE = 0.25  # up to 25%, carved from the >3d pool
+OFFLINE_RESCAN_FRESH_SHARE = 0.25       # quota for 3-24 hour old offline rows
+OFFLINE_RESCAN_RECENT_SHARE = 0.25      # quota for 1-3 day old offline rows
+OFFLINE_RESCAN_OLDER_SHARE = 0.50       # >3 day pool before the <3h carve-out
+OFFLINE_RESCAN_VERY_FRESH_AGE = 3 * 3600
 OFFLINE_RESCAN_FRESH_AGE = 86400
+OFFLINE_RESCAN_RECENT_AGE = 3 * 86400
 MISSING_VERIFY_MAX = 1000       # known online hosts checked after a sweep
 STALE_VERIFY_AFTER = 3600       # online rows older than this are verified too
 DEFAULT_FOUND = 1_000_000       # matscan's "never scored yet" seed
@@ -426,19 +428,24 @@ def rescan_targets_split(rows, tier):
 
 
 def _sample_offline(offline_targets, cap, now=None):
-    """Newest-biased offline sample -> (keys, fresh, recent, older).
+    """Newest-biased offline sample -> (keys, <3h, 3-24h, 1-3d, >3d).
 
-    ``offline_targets`` is ``[(key, last_seen), ...]``.  The quota is 25%
-    from the last day, 25% from 1-3 days ago, and 50% from older rows.  Any
-    unused capacity is filled freshest first.  Within each bucket the choice
-    is random, so no single host can monopolise the queue.
+    ``offline_targets`` is ``[(key, last_seen), ...]``.  Up to 25% of the
+    quota is reserved for the last three hours, carved out of the >3-day
+    pool; whatever that bucket cannot use goes back to the >3-day pool.
+    The rest is 25% from 3-24 hours and 25% from 1-3 days, with any other
+    unused capacity filled freshest first.  Within each bucket the choice is
+    random, so no single host can monopolise the queue.
     """
     now = _now() if now is None else now
+    very_fresh_cutoff = now - OFFLINE_RESCAN_VERY_FRESH_AGE
     fresh_cutoff = now - OFFLINE_RESCAN_FRESH_AGE
     recent_cutoff = now - OFFLINE_RESCAN_RECENT_AGE
-    fresh, recent, older = [], [], []
+    very_fresh, fresh, recent, older = [], [], [], []
     for key, last in offline_targets:
-        if last >= fresh_cutoff:
+        if last >= very_fresh_cutoff:
+            very_fresh.append(key)
+        elif last >= fresh_cutoff:
             fresh.append(key)
         elif last >= recent_cutoff:
             recent.append(key)
@@ -446,29 +453,34 @@ def _sample_offline(offline_targets, cap, now=None):
             older.append(key)
 
     cap = max(0, int(cap))
+    very_fresh_target = int(cap * OFFLINE_RESCAN_VERY_FRESH_SHARE)
     fresh_target = int(cap * OFFLINE_RESCAN_FRESH_SHARE)
     recent_target = int(cap * OFFLINE_RESCAN_RECENT_SHARE)
     older_target = int(cap * OFFLINE_RESCAN_OLDER_SHARE)
+
+    very_fresh_n = min(len(very_fresh), very_fresh_target)
     counts = [
+        very_fresh_n,
         min(len(fresh), fresh_target),
         min(len(recent), recent_target),
-        min(len(older), older_target),
+        min(len(older), max(0, older_target - very_fresh_n)),
     ]
     remaining = cap - sum(counts)
-    # The older bucket's 10% is already reserved above.  Give any remaining
-    # capacity to whichever bucket still has rows, freshest first.
-    for i, source in enumerate((fresh, recent, older)):
+    # The <3h bucket is capped at its target.  Its unused share is already
+    # in the >3d target; any other leftover fills freshest first.
+    for i, source in enumerate((fresh, recent, older), start=1):
         if remaining <= 0:
             break
         add = min(len(source) - counts[i], remaining)
         counts[i] += add
         remaining -= add
-    fresh_n, recent_n, older_n = counts
+    very_fresh_n, fresh_n, recent_n, older_n = counts
 
-    sample = (random.sample(fresh, fresh_n)
+    sample = (random.sample(very_fresh, very_fresh_n)
+              + random.sample(fresh, fresh_n)
               + random.sample(recent, recent_n)
               + random.sample(older, older_n))
-    return sample, fresh_n, recent_n, older_n
+    return sample, very_fresh_n, fresh_n, recent_n, older_n
 
 
 # --- live round status ----------------------------------------------------
@@ -1773,11 +1785,12 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                 # timeouts overlap instead of running as a second phase.
                 rescan_deadline = time.monotonic() + max(30, scan_duration)
                 offline_sample = []
-                fresh_quota = recent_quota = older_quota = 0
+                very_fresh_quota = fresh_quota = recent_quota = older_quota = 0
                 if offline_targets:
                     cap = (OFFLINE_RESCAN_MAX if online_targets
                            else OFFLINE_RESCAN_MAX_IDLE)
-                    (offline_sample, fresh_quota, recent_quota,
+                    (offline_sample, very_fresh_quota, fresh_quota,
+                     recent_quota,
                      older_quota) = _sample_offline(offline_targets, cap)
                     offline_sample_ips = {f"{spec}:{port}"
                                           for spec, port in offline_sample}
@@ -1785,8 +1798,10 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                         print(f"  offline recovery: merged "
                               f"{len(offline_sample)} of "
                               f"{len(offline_targets)} candidate(s) "
-                              f"({fresh_quota} <=24h, {recent_quota} 1-7d, "
-                              f"{older_quota} >7d) into this rescan",
+                              f"({very_fresh_quota} <=3h, "
+                              f"{fresh_quota} 3-24h, "
+                              f"{recent_quota} 1-3d, "
+                              f"{older_quota} >3d) into this rescan",
                               flush=True)
                 targets = online_targets + offline_sample
                 if targets:
