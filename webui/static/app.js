@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "27";
+const ASSET_VERSION = "28";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -1692,7 +1692,7 @@ const VERSION_COLORS = [
   "#7f9c63", "#c98b5e", "#8c6bb1", "#d9a5b3",
   "#7fb3a6", "#b0a160",
 ];
-const VERSION_MAX_SLICES = 20;
+const VERSION_MAX_SLICES = 15;
 
 function cleanVersionLabel(raw) {
   return String(raw || "")
