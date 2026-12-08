@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "29";
+const ASSET_VERSION = "30";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -1929,7 +1929,11 @@ function drawVersionPie(canvas, data, previous) {
     legendY = cy + radius + 24;
     legendWidth = w - 24;
   } else {
-    radius = Math.min(h * 0.38, w * 0.22);
+    // Keep the pie the same size when a second chart halves the canvas
+    // width; only shrink it if the legend would otherwise get too narrow.
+    const legendMinWidth = 230;
+    const radiusByWidth = Math.max(40, (w - 76 - legendMinWidth) / 2);
+    radius = Math.min(h * 0.38, radiusByWidth);
     cx = 24 + radius + 12;
     cy = h / 2;
     legendX = cx + radius + 28;
