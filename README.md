@@ -793,8 +793,9 @@ suffixes so Paper/Spigot/Purpur/Vanilla builds and snapshots of the same
 release share a slice. If a label has no parseable version, the stored
 protocol selects the release; protocols with no known release become
 `Protocol N`, and missing/invalid protocols become `Unknown`. Small groups
-collapse into `Other`. Hover a slice for its total and subversion breakdown
-(vanilla/Paper/Spigot/snapshot percentages).
+collapse into `Other`. Hover a slice for its total and the top subversion
+breakdown (vanilla/Paper/Spigot/snapshot percentages); click it to open a
+scrollable panel on the right with every subversion and its share.
 
 The page loads the database into `webui/static/core.wasm`, a small
 Emscripten/SQLite build, so filtering, sorting and formatting run in the

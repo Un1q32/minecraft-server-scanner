@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "25";
+const ASSET_VERSION = "26";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -94,6 +94,10 @@ const versionChart = document.getElementById("versionChart");
 const versionTip = document.getElementById("versionTip");
 const versionEmpty = document.getElementById("versionEmpty");
 const versionsTitle = document.getElementById("versionsTitle");
+const versionDetails = document.getElementById("versionDetails");
+const versionDetailsTitle = document.getElementById("versionDetailsTitle");
+const versionDetailsList = document.getElementById("versionDetailsList");
+const versionDetailsClose = document.getElementById("versionDetailsClose");
 const offlineToggle = showOfflineEl ? showOfflineEl.closest(".toggle") : null;
 
 const CHART_COLORS = [
@@ -1682,9 +1686,11 @@ function loadOnline(prefix = "") {
 // ------------------------------------------------------------- version pie
 
 const VERSION_COLORS = [
-  ...CHART_COLORS, "#c27ba0", "#9fc5e8",
+  ...CHART_COLORS,
+  "#c27ba0", "#9fc5e8", "#b45f5f", "#6aa84f",
+  "#d6a33a", "#5f9ea0", "#8e7cc3", "#d17b5e",
 ];
-const VERSION_MAX_SLICES = 10;
+const VERSION_MAX_SLICES = 14;
 
 function cleanVersionLabel(raw) {
   return String(raw || "")
@@ -1875,6 +1881,8 @@ function buildVersionDistribution(groups) {
 function drawVersionChart() {
   const data = versionData;
   const hover = versionGeom ? versionGeom.hover : -1;
+  const selected = versionGeom ? versionGeom.selected : -1;
+  const active = hover >= 0 ? hover : selected;
   if (!data || !data.total || !data.categories.length) {
     versionGeom = null;
     versionChart.hidden = true;
@@ -1896,7 +1904,7 @@ function drawVersionChart() {
   let legendX;
   let legendY;
   let legendWidth;
-  const rowHeight = 20;
+  const rowHeight = narrow ? 18 : 20;
   if (narrow) {
     radius = Math.min(w * 0.30, 120);
     cx = w / 2;
@@ -1920,10 +1928,10 @@ function drawVersionChart() {
     const angle = (category.count / total) * Math.PI * 2;
     const end = start + angle;
     const mid = start + angle / 2;
-    const offset = i === hover ? 5 : 0;
+    const offset = i === active ? 5 : 0;
     const ox = Math.cos(mid) * offset;
     const oy = Math.sin(mid) * offset;
-    ctx.globalAlpha = hover >= 0 && i !== hover ? 0.45 : 1;
+    ctx.globalAlpha = active >= 0 && i !== active ? 0.45 : 1;
     ctx.beginPath();
     ctx.moveTo(cx + ox, cy + oy);
     ctx.arc(cx + ox, cy + oy, radius, start, end);
@@ -1959,7 +1967,7 @@ function drawVersionChart() {
     ctx.globalAlpha = 1;
   }
 
-  versionGeom = { cx, cy, radius, categories, total, hover };
+  versionGeom = { cx, cy, radius, categories, total, hover, selected };
 }
 
 function scheduleVersionRender() {
@@ -2040,6 +2048,47 @@ function showVersionTip(index, clientX, clientY) {
   versionTip.style.top = `${y}px`;
 }
 
+function openVersionDetails(index) {
+  if (!versionGeom || index < 0 || index >= versionGeom.categories.length) {
+    return;
+  }
+  const category = versionGeom.categories[index];
+  const percent = ((category.count / versionGeom.total) * 100).toFixed(1);
+  versionDetailsTitle.textContent =
+    `${category.label} — ${percent}% (${category.count.toLocaleString()})`;
+  versionDetailsTitle.title = versionDetailsTitle.textContent;
+  versionDetailsList.replaceChildren();
+  for (const [name, count] of category.subs) {
+    const row = document.createElement("div");
+    row.className = "versionSubRow";
+    const label = document.createElement("span");
+    label.className = "versionSubName";
+    label.textContent = name;
+    label.title = name;
+    const value = document.createElement("span");
+    value.className = "versionSubValue";
+    value.textContent =
+      `${((count / category.count) * 100).toFixed(1)}% ` +
+      `(${count.toLocaleString()})`;
+    row.append(label, value);
+    versionDetailsList.appendChild(row);
+  }
+  versionGeom.selected = index;
+  versionGeom.hover = -1;
+  versionTip.hidden = true;
+  versionDetails.hidden = false;
+  scheduleVersionRender();
+}
+
+function closeVersionDetails() {
+  versionDetails.hidden = true;
+  if (versionGeom) {
+    versionGeom.selected = -1;
+    versionGeom.hover = -1;
+    scheduleVersionRender();
+  }
+}
+
 function renderVersions() {
   if (!versionData) {
     return;
@@ -2063,8 +2112,10 @@ function loadVersions(prefix = "") {
     : [];
   versionData = buildVersionDistribution(groups);
   versionTip.hidden = true;
+  versionDetails.hidden = true;
   if (versionGeom) {
     versionGeom.hover = -1;
+    versionGeom.selected = -1;
   }
   renderVersions();
   if (!versionData.total) {
@@ -2105,8 +2156,10 @@ function setView(view) {
   dailyTip.hidden = true;
   onlineTip.hidden = true;
   versionTip.hidden = true;
+  versionDetails.hidden = true;
   if (versionGeom) {
     versionGeom.hover = -1;
+    versionGeom.selected = -1;
   }
   if (target === "daily") {
     if (mc) {
@@ -2213,6 +2266,20 @@ versionChart.addEventListener("mouseleave", () => {
     versionGeom.hover = -1;
     scheduleVersionRender();
   }
+});
+
+versionChart.addEventListener("click", (event) => {
+  const index = versionIndexAt(event.clientX, event.clientY);
+  if (index >= 0) {
+    openVersionDetails(index);
+  } else {
+    closeVersionDetails();
+  }
+});
+
+versionDetailsClose.addEventListener("click", (event) => {
+  event.stopPropagation();
+  closeVersionDetails();
 });
 
 new ResizeObserver(() => {
