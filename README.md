@@ -503,7 +503,9 @@ tier to 30 minutes. The older tiers keep their normal cadence. It also
 re-pings only the exact known IPs instead of diluting port-25565 hosts into
 `/20` blocks. It does not register for automatic sharding, since
 rescan-only rounds do not use the discovery scan space; pass `--shard I/N`
-if you still want a fixed slice. The
+if you still want a fixed slice. `--force-block-rescan` overrides the
+empty-online-rescan gate: every rescan round gets up to half its time budget
+for the oldest `/20` blocks before exact rescans use the remainder. The
 deep-port strategies need masscan and root; without them the Python
 backend skips rounds whose probe count exceeds its cap.
 

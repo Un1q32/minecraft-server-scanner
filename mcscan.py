@@ -1031,6 +1031,7 @@ def cmd_continuous(args):
         do_rescan=not getattr(args, "no_rescan", False),
         rescan_every=rescan_every,
         high_res=high_res,
+        force_block_rescan=bool(getattr(args, "force_block_rescan", False)),
         cracked_recheck=cracked_recheck,
         cracked_recheck_batch=cracked_batch,
         stop_event=_CLI_STOP,
@@ -1185,6 +1186,10 @@ def main(argv=None):
         help="--continuous: run one rescan round every N rounds "
              "(default: 2, alternating normal/rescan; 1 rescans every "
              "round)")
+    parser.add_argument(
+        "--force-block-rescan", action="store_true",
+        help="--continuous: run the /20 block fallback every rescan round, "
+             "even when exact server rescans are due")
     parser.add_argument(
         "--shard", metavar="I/N", default=None,
         help="--continuous: manual slice of the scan space (e.g. 1/3); "

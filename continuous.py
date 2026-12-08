@@ -1554,6 +1554,7 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                    sync_every=DEFAULT_SYNC_EVERY, state_path="strategies.json",
                    backend="auto", strategies=None, do_rescan=True,
                    rescan_every=None, high_res=False,
+                   force_block_rescan=False,
                    stop_event=None, max_rounds=None, shard=None, seed=None,
                    base_ports=None, auto_shard=False, node_id=None,
                    cracked_recheck=True,
@@ -1773,6 +1774,44 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     counts["total"] += 1
                 status.hit(kind)
 
+            def run_block_fallback(ranges, ports, deadline):
+                """Sweep /20 chunks and record coverage for each tried chunk."""
+                if not ranges:
+                    return False
+                status.start(f"round {rounds} block rescan")
+                scanned_ranges = []
+                fatal = False
+                try:
+                    for start in range(0, len(ranges), RESCAN_BLOCK_CHUNK):
+                        if stop_event.is_set():
+                            break
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 1:
+                            break
+                        chunk = ranges[start:start + RESCAN_BLOCK_CHUNK]
+                        batch, fatal, ran = do_round(
+                            chunk, ports,
+                            duration=min(60, remaining),
+                            on_hit=on_hit, log=status.note,
+                            offline_counts=offline_counts,
+                            failed_targets=failed_targets)
+                        results.extend(batch)
+                        if fatal:
+                            break
+                        if ran and not stop_event.is_set():
+                            scanned_ranges.extend(chunk)
+                finally:
+                    status.stop()
+                if scanned_ranges:
+                    try:
+                        marked = scanner.mark_rescanned_ranges(scanned_ranges)
+                        if marked:
+                            print(f"  marked {marked} server(s) rescanned in "
+                                  f"{len(scanned_ranges)} /20 block(s)")
+                    except Exception as exc:
+                        print(f"  could not record /20 block rescan: {exc}")
+                return fatal
+
             if body == "normal":
                 name = picker.pick()
                 label = f"round {rounds} {name}"
@@ -1853,10 +1892,10 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                         print(f"  {tier['name']}: {added_online} due{note}")
                 block_ranges = []
                 block_ports = []
-                if not online_targets:
+                if force_block_rescan or not online_targets:
                     block_ranges, block_ports = strat_slash20_rescan(
                         before_rows, base_ports)
-                    if block_ranges:
+                    if block_ranges and not online_targets:
                         # Block coverage is the unique work when another node
                         # keeps exact online rescans fresh.  Let it use this
                         # round instead of the optional offline sample; the
@@ -1864,6 +1903,10 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                         offline_targets = []
                         print(f"  block fallback: {len(block_ranges)} /20 "
                               f"block(s) due; deferring offline sample",
+                              flush=True)
+                    elif block_ranges:
+                        print(f"  forced block fallback: "
+                              f"{len(block_ranges)} /20 block(s) due",
                               flush=True)
                 print(f"  selected {len(online_targets)} online / "
                       f"{len(offline_targets)} offline target(s) in "
@@ -1892,6 +1935,16 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                               f"{older_quota} >3d) into this rescan",
                               flush=True)
                 targets = online_targets + offline_sample
+                if targets and force_block_rescan and block_ranges:
+                    block_deadline = min(
+                        rescan_deadline,
+                        time.monotonic() + max(30, scan_duration // 2))
+                    fatal = run_block_fallback(
+                        block_ranges, block_ports, block_deadline)
+                    if fatal:
+                        _sync_now(url, token)
+                        return 1
+                    block_ranges = []
                 if targets:
                     # Keep per-target ports: group by port for the sweep.
                     by_port = {}
@@ -2017,45 +2070,8 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                         print(f"  no due online rescan rows; checking up to "
                               f"{len(block_ranges)} oldest /20 block(s)",
                               flush=True)
-                        status.start(f"round {rounds} block rescan")
-                        scanned_ranges = []
-                        fatal = False
-                        try:
-                            for start in range(0, len(block_ranges),
-                                               RESCAN_BLOCK_CHUNK):
-                                if stop_event.is_set():
-                                    break
-                                remaining = (rescan_deadline
-                                             - time.monotonic())
-                                if remaining <= 1:
-                                    break
-                                chunk = block_ranges[
-                                    start:start + RESCAN_BLOCK_CHUNK]
-                                batch, fatal, ran = do_round(
-                                    chunk, block_ports,
-                                    duration=min(60, remaining),
-                                    on_hit=on_hit, log=status.note,
-                                    offline_counts=offline_counts,
-                                    failed_targets=failed_targets)
-                                results.extend(batch)
-                                if fatal:
-                                    break
-                                if ran and not stop_event.is_set():
-                                    scanned_ranges.extend(chunk)
-                        finally:
-                            status.stop()
-                        if scanned_ranges:
-                            try:
-                                marked = scanner.mark_rescanned_ranges(
-                                    scanned_ranges)
-                                if marked:
-                                    print(f"  marked {marked} server(s) "
-                                          f"rescanned in "
-                                          f"{len(scanned_ranges)} /20 "
-                                          f"block(s)")
-                            except Exception as exc:
-                                print(f"  could not record /20 block "
-                                      f"rescan: {exc}")
+                        fatal = run_block_fallback(
+                            block_ranges, block_ports, rescan_deadline)
                         if fatal:
                             _sync_now(url, token)
                             return 1
