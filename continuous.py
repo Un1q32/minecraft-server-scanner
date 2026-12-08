@@ -19,7 +19,11 @@ Runs two round categories forever:
   ``DEFAULT_RESCAN_EVERY`` rounds (``--rescan-every``).  Each rescan round
   also samples a bounded batch of offline servers, biased toward those
   seen most recently, so hosts that were falsely marked offline return to
-  the online tiers first.
+  the online tiers first.  If no server is due, the round falls back to
+  the oldest /20 blocks around known servers (offline included), so block
+  coverage continues even when a high-resolution node keeps ``last_seen``
+  fresh.  ``slash16a``/``slash16b`` normal rounds also mark their covered
+  servers as rescanned.
 
 After each normal round the strategy is scored like matscan:
 ``(new + 5*new_on_25565 + 0.1*revived) * 3600 / (seconds + 30)`` --
@@ -73,6 +77,10 @@ WHITELIST_IDLE_INTERVAL = 120.0   # poll for new blank rows when none are left
 DEFAULT_RESCAN_EVERY = 2        # normal rounds between rescan rounds
 HIGH_RES_RESCAN_SPACING = 1800  # --high-res: 30 minutes between rescans
 HIGH_RES_PLAYER_SPACING = 300   # --high-res: 5 minutes for servers with players
+RESCAN_BLOCK_PREFIX = 20        # fallback sweep: /20 around known servers
+RESCAN_BLOCK_EVERY = 86400      # rescan a /20 block at most once per day
+RESCAN_BLOCK_LIMIT = 512        # blocks considered per rescan round
+RESCAN_BLOCK_CHUNK = 32         # blocks per time-boxed sweep
 RESCAN_PY_MAX = 100             # tiny port groups: ping directly, no masscan
 DEEP_PORT_LO = 1024
 DEEP_PORT_HI = 65535
@@ -260,6 +268,48 @@ def strat_slash16b(rows, base_ports=None):
     groups = {k: v for k, v in _group_by(active, 16).items()
               if len(v) >= DENSE_SUBNET_IPS}
     return (_prefixes_to_cidrs(groups, 16), _base_ports(base_ports))
+
+
+def _block_key(ip_port, prefix_len):
+    import ipaddress
+    try:
+        ip = ipaddress.IPv4Address(_host_of(str(ip_port or "")))
+    except Exception:
+        return None
+    return int(ip) >> (32 - prefix_len)
+
+
+def _block_cidr(key, prefix_len):
+    import ipaddress
+    return str(ipaddress.IPv4Network((key << (32 - prefix_len), prefix_len)))
+
+
+def strat_slash20_rescan(rows, base_ports=None):
+    """Oldest /20 blocks around known servers, for the rescan fallback.
+
+    A block is due when its oldest known server has not been covered by a
+    block-level sweep in ``RESCAN_BLOCK_EVERY`` seconds.  Offline servers
+    are included; after the sweep the caller marks every known server in
+    the scanned blocks, responding or not.
+    """
+    cutoff = _now() - RESCAN_BLOCK_EVERY
+    oldest = {}
+    for row in rows:
+        key = _block_key(row.get("ip_port", ""), RESCAN_BLOCK_PREFIX)
+        if key is None:
+            continue
+        try:
+            last = float(row.get("last_rescanned") or 0)
+        except Exception:
+            last = 0.0
+        previous = oldest.get(key)
+        if previous is None or last < previous:
+            oldest[key] = last
+    due = [(key, last) for key, last in oldest.items() if last < cutoff]
+    due.sort(key=lambda item: (item[1], item[0]))
+    return ([_block_cidr(key, RESCAN_BLOCK_PREFIX)
+             for key, _last in due[:RESCAN_BLOCK_LIMIT]],
+            _base_ports(base_ports))
 
 
 def strat_slash24a(rows, base_ports=None):
@@ -690,8 +740,11 @@ def run_round(ranges, ports, *, rate, wait, scan_duration, stop_event,
               backend="auto", on_hit=None, allow_sudo=True, log=None,
               shard=None, seed=None, offline_counts=None,
               failed_targets=None):
-    """Run one time-boxed sweep. Returns result dicts.
+    """Run one time-boxed sweep. Returns (result dicts, ran).
 
+    ``ran`` is false when the backend skipped the sweep (for example the
+    Python backend's probe cap) or could not start it, so callers do not
+    record coverage that was not scanned.
     Uses masscan when available (explicit ranges/ports), else the Python
     handshake pool for rounds small enough to finish. ``log`` routes
     messages through the live status bar when one is active.
@@ -706,17 +759,17 @@ def run_round(ranges, ports, *, rate, wait, scan_duration, stop_event,
         # tens of thousands of rescan specs in Python was a major startup
         # delay on slow nodes.  The per-hit emit filter is a second guard.
         if not ranges:
-            return []
+            return [], False
         est = 0
     else:
         ranges = _carve(ranges)
         if not ranges:
-            return []
+            return [], False
         est = _estimate_probes(ranges, ports)
         if est > PY_MAX_PROBES:
             _log(f"  skipping: ~{est:,} probes is too much for the Python "
                  f"backend (install masscan or use --backend masscan)")
-            return []
+            return [], False
 
     results = []
     lock = threading.Lock()
@@ -835,7 +888,7 @@ def run_round(ranges, ports, *, rate, wait, scan_duration, stop_event,
                             offline_counts.append(marked)
                     except Exception:
                         pass
-        return results
+        return results, True
 
     # Python backend: expand and handshake.
     host_cap = max(1, est // max(1, len(ports)) + 1)
@@ -845,9 +898,9 @@ def run_round(ranges, ports, *, rate, wait, scan_duration, stop_event,
             max_hosts=min(host_cap, PY_MAX_PROBES))
     except Exception as exc:
         _log(f"  target expansion failed: {exc}")
-        return []
+        return [], False
     if not targets:
-        return []
+        return [], False
     if shard:
         try:
             index, total = int(shard[0]) - 1, int(shard[1])
@@ -856,7 +909,7 @@ def run_round(ranges, ports, *, rate, wait, scan_duration, stop_event,
         except Exception:
             pass
     if not targets:
-        return []
+        return [], False
 
     def on_result(result, _line):
         emit(result)
@@ -884,7 +937,7 @@ def run_round(ranges, ports, *, rate, wait, scan_duration, stop_event,
                                  failed_targets=failed_targets)
     except scanner.ScanStopped:
         pass
-    return results
+    return results, True
 
 
 def _protocol(value):
@@ -1583,12 +1636,14 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                  backend=None, offline_counts=None, failed_targets=None):
         """run_round with daemon-grade error handling.
 
-        Returns (results, fatal). A fatal error (masscan explicitly
+        Returns (results, fatal, ran). A fatal error (masscan explicitly
         requested but missing/unprivileged) stops continuous mode;
         everything else is logged and the loop keeps going. In auto mode a
         masscan failure retries the round with the Python backend.  A
         per-round ``backend`` override is used for tiny rescan groups,
-        where one masscan process costs more than the handshakes.
+        where one masscan process costs more than the handshakes.  ``ran``
+        is false when the backend skipped or could not start the sweep, so
+        callers do not record coverage they did not scan.
         """
         _log = log or print
         if shard_manager:
@@ -1596,30 +1651,31 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
         for attempt in range(2):
             current = backend or state["backend"]
             try:
-                return (run_round(
+                results, ran = run_round(
                     ranges, ports, rate=rate, wait=wait,
                     scan_duration=duration or scan_duration,
                     stop_event=stop_event, backend=current,
                     on_hit=on_hit, log=_log, shard=shard_state["value"],
                     seed=seed, offline_counts=offline_counts,
-                    failed_targets=failed_targets), False)
+                    failed_targets=failed_targets)
+                return results, False, ran
             except (PermissionError, FileNotFoundError) as exc:
                 if current == "masscan":
                     _log(f"  error: masscan unavailable: {exc}")
                     _log("  run as root (or with passwordless sudo), "
                          "or use --backend python")
-                    return ([], True)
+                    return [], True, False
                 if attempt == 0:
                     _log(f"  masscan unavailable ({exc}); "
                          "using the Python backend from here on")
                     state["backend"] = "python"
                     continue
                 _log(f"  round failed: {exc}")
-                return ([], False)
+                return [], False, False
             except Exception as exc:
                 _log(f"  round failed: {exc}")
-                return ([], False)
-        return ([], False)
+                return [], False, False
+        return [], False, False
 
     try:
         while not stop_event.is_set():
@@ -1727,15 +1783,25 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                           f"{len(ports)} port(s)")
                 status.start(label)
                 try:
-                    results, fatal = do_round(ranges, ports, on_hit=on_hit,
-                                              log=status.note,
-                                              offline_counts=offline_counts,
-                                              failed_targets=failed_targets)
+                    results, fatal, ran = do_round(
+                        ranges, ports, on_hit=on_hit,
+                        log=status.note,
+                        offline_counts=offline_counts,
+                        failed_targets=failed_targets)
                 finally:
                     status.stop()
                 if fatal:
                     _sync_now(url, token)
                     return 1
+                if (ran and not stop_event.is_set()
+                        and name in ("slash16a", "slash16b")):
+                    try:
+                        marked = scanner.mark_rescanned_ranges(ranges)
+                        if marked:
+                            print(f"  marked {marked} server(s) rescanned "
+                                  f"in {name} ranges")
+                    except Exception as exc:
+                        print(f"  could not record {name} rescan: {exc}")
             else:
                 select_started = time.time()
                 online_targets = []
@@ -1894,7 +1960,7 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                             # port, but never go past the shared deadline.
                             duration = min(
                                 max(30, scan_duration // 2), remaining)
-                            batch, fatal = do_round(
+                            batch, fatal, _ran = do_round(
                                 specs, [port], duration=duration,
                                 on_hit=on_hit, log=status.note,
                                 backend=None,
@@ -1925,7 +1991,56 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                                 f"{skipped_ports} port group(s)")
                         status.stop()
                 else:
-                    print("  nothing due")
+                    block_ranges, block_ports = strat_slash20_rescan(
+                        before_rows, base_ports)
+                    if block_ranges:
+                        print(f"  no due rescan rows; checking up to "
+                              f"{len(block_ranges)} oldest /20 block(s)",
+                              flush=True)
+                        status.start(f"round {rounds} block rescan")
+                        scanned_ranges = []
+                        fatal = False
+                        try:
+                            for start in range(0, len(block_ranges),
+                                               RESCAN_BLOCK_CHUNK):
+                                if stop_event.is_set():
+                                    break
+                                remaining = (rescan_deadline
+                                             - time.monotonic())
+                                if remaining <= 1:
+                                    break
+                                chunk = block_ranges[
+                                    start:start + RESCAN_BLOCK_CHUNK]
+                                batch, fatal, ran = do_round(
+                                    chunk, block_ports,
+                                    duration=min(60, remaining),
+                                    on_hit=on_hit, log=status.note,
+                                    offline_counts=offline_counts,
+                                    failed_targets=failed_targets)
+                                results.extend(batch)
+                                if fatal:
+                                    break
+                                if ran and not stop_event.is_set():
+                                    scanned_ranges.extend(chunk)
+                        finally:
+                            status.stop()
+                        if scanned_ranges:
+                            try:
+                                marked = scanner.mark_rescanned_ranges(
+                                    scanned_ranges)
+                                if marked:
+                                    print(f"  marked {marked} server(s) "
+                                          f"rescanned in "
+                                          f"{len(scanned_ranges)} /20 "
+                                          f"block(s)")
+                            except Exception as exc:
+                                print(f"  could not record /20 block "
+                                      f"rescan: {exc}")
+                        if fatal:
+                            _sync_now(url, token)
+                            return 1
+                    else:
+                        print("  nothing due")
 
             scan_elapsed = max(0.0, time.time() - started)
             verify_targets = []

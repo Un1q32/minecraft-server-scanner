@@ -331,6 +331,14 @@ def prune_old_history(force=False):
         return removed
 _NOTES_DB_LOCK = threading.Lock()
 _SERVER_DB_INITIALIZED = set()
+# Local-only coverage record for block-level sweeps (/20 fallback and slash16).
+# It is deliberately not part of the shared schema or sync payload.
+SERVER_RESCAN_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS server_rescan ("
+    " ip_port TEXT PRIMARY KEY,"
+    " last_rescanned INTEGER NOT NULL DEFAULT 0"
+    ") WITHOUT ROWID"
+)
 BOGON_CLEANUP_KEY = "bogon_cleanup_v1"
 MAINTENANCE_INTERVAL = 6 * 3600
 MAINTENANCE_META_KEY = "sync_maintenance_at"
@@ -672,6 +680,7 @@ def init_server_db():
             added |= _add_column_if_missing(con, "server_state", "players_ever",
                                             "TEXT DEFAULT '[]'")
             _init_history_schema(con)
+            con.execute(SERVER_RESCAN_SCHEMA)
             db_format.ensure_view(con, recreate=added)
             con.execute("CREATE INDEX IF NOT EXISTS idx_server_state_version"
                         " ON server_state(version)")
@@ -735,10 +744,19 @@ def init_server_db():
                             "  WHERE ip_port=?)", drop)
                         con.executemany(
                             "DELETE FROM server_ids WHERE ip_port=?", drop)
+                        con.executemany(
+                            "DELETE FROM server_rescan WHERE ip_port=?", drop)
                     con.execute(
                         "INSERT OR REPLACE INTO db_meta (key, value)"
                         " VALUES (?, '1')", (BOGON_CLEANUP_KEY,))
                     con.commit()
+            except Exception:
+                pass
+            try:
+                con.execute(
+                    "DELETE FROM server_rescan WHERE ip_port NOT IN"
+                    " (SELECT ip_port FROM server_state)")
+                con.commit()
             except Exception:
                 pass
         finally:
@@ -1258,11 +1276,74 @@ def query_server_db_rescan():
         con = _server_db_connect()
         try:
             con.row_factory = sqlite3.Row
+            con.execute(SERVER_RESCAN_SCHEMA)
             return [dict(r) for r in con.execute(
-                "SELECT ip_port, motd, version, protocol, players_online,"
-                " online, last_seen FROM servers")]
+                "SELECT s.ip_port, s.motd, s.version, s.protocol,"
+                " s.players_online, s.online, s.last_seen,"
+                " COALESCE(r.last_rescanned, 0) AS last_rescanned"
+                " FROM servers s"
+                " LEFT JOIN server_rescan r ON r.ip_port=s.ip_port")]
         finally:
             con.close()
+
+
+def mark_rescanned_ranges(cidrs, timestamp=None):
+    """Record that every known server inside ``cidrs`` was rescanned.
+
+    Offline servers are included.  The caller uses this after a block-level
+    sweep (the /20 fallback or a slash16 round), where the whole range was
+    covered even when individual handshakes did not answer.
+    Returns the number of server rows marked.
+    """
+    _ensure_server_db()
+    import bisect
+    import ipaddress
+    intervals = []
+    for raw in cidrs or []:
+        try:
+            net = ipaddress.ip_network(str(raw), strict=False)
+        except Exception:
+            continue
+        if net.version != 4:
+            continue
+        intervals.append((int(net.network_address),
+                          int(net.broadcast_address)))
+    if not intervals:
+        return 0
+    intervals.sort()
+    merged = []
+    for start, end in intervals:
+        if merged and start <= merged[-1][1] + 1:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    starts = [start for start, _ in merged]
+    stamp = int(time.time() if timestamp is None else timestamp)
+    updated = []
+    with _SERVER_DB_LOCK:
+        con = _server_db_connect()
+        try:
+            con.execute(SERVER_RESCAN_SCHEMA)
+            for (ip_port,) in con.execute("SELECT ip_port FROM server_state"):
+                try:
+                    host = str(ip_port or "").rsplit(":", 1)[0].strip("[]")
+                    value = int(ipaddress.IPv4Address(host))
+                except Exception:
+                    continue
+                index = bisect.bisect_right(starts, value) - 1
+                if index >= 0 and value <= merged[index][1]:
+                    updated.append((ip_port, stamp))
+            if updated:
+                con.executemany(
+                    "INSERT INTO server_rescan (ip_port, last_rescanned)"
+                    " VALUES (?, ?)"
+                    " ON CONFLICT(ip_port) DO UPDATE SET"
+                    " last_rescanned=excluded.last_rescanned",
+                    updated)
+                con.commit()
+        finally:
+            con.close()
+    return len(updated)
 
 
 def delete_servers_from_db(ip_ports):
@@ -1284,6 +1365,7 @@ def delete_servers_from_db(ip_ports):
                 "DELETE FROM server_first_seen WHERE server_id IN"
                 " (SELECT server_id FROM server_ids WHERE ip_port=?)", rows)
             con.executemany("DELETE FROM server_ids WHERE ip_port=?", rows)
+            con.executemany("DELETE FROM server_rescan WHERE ip_port=?", rows)
             con.commit()
         finally:
             con.close()
@@ -1441,6 +1523,10 @@ def deduplicate_local_db(vacuum=True, mark_dirty=True, activity=False):
             except Exception:
                 history_before = 0
             stats = db_format.deduplicate_ports(con, mark_dirty=mark_dirty)
+            if stats.get("removed_state"):
+                con.execute(
+                    "DELETE FROM server_rescan WHERE ip_port NOT IN"
+                    " (SELECT ip_port FROM server_state)")
             if activity:
                 activity_stats = db_format.prune_activity(con)
                 stats.update({f"activity_{key}": value
@@ -1569,6 +1655,7 @@ def _ensure_server_db():
                                                 "players_ever",
                                                 "TEXT DEFAULT '[]'")
                 _init_history_schema(con)
+                con.execute(SERVER_RESCAN_SCHEMA)
                 db_format.ensure_view(con, recreate=added)
                 con.commit()
                 _SERVER_DB_INITIALIZED.add(path)
@@ -2905,6 +2992,10 @@ def netdb_replace_all(rows):
             con.execute("DELETE FROM server_first_seen")
             try:
                 con.execute("DELETE FROM history_changes")
+            except Exception:
+                pass
+            try:
+                con.execute("DELETE FROM server_rescan")
             except Exception:
                 pass
             for raw in rows or []:

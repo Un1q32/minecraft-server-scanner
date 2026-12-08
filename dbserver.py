@@ -355,6 +355,11 @@ def init_db(db_path):
     try:
         # Creates the current state table/history; older DBs are rejected.
         db_format.ensure_format(con)
+        # local scanner coverage bookkeeping; never publish it in a shared DB
+        try:
+            con.execute("DROP TABLE IF EXISTS server_rescan")
+        except Exception:
+            pass
         base = db_format.base_table(con)
         # Transport cursor for sync: every insert/change gets a fresh seq, so
         # clients page by seq (not wall-clock) and can never miss rows that

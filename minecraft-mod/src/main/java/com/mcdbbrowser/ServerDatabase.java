@@ -308,6 +308,14 @@ public final class ServerDatabase {
 			try (ResultSet rs = statement.executeQuery("SELECT type, name, tbl_name, sql FROM sqlite_schema")) {
 				while (rs.next()) {
 					SchemaObject object = new SchemaObject(rs.getString("type"), rs.getString("name"), rs.getString("tbl_name"), rs.getString("sql"));
+					// Scanner-local coverage bookkeeping may be present in a
+					// snapshot made from a scanner DB. The mod never queries it.
+					if (object.type().equals("table") && object.name().equals("server_rescan")) {
+						continue;
+					}
+					if (object.type().equals("index") && "server_rescan".equals(object.table())) {
+						continue;
+					}
 					if (object.type().equals("table") && object.name().equals("server_state")) {
 						// Shared DBs initialized from a scanner DB carry the
 						// scanner-only needs_sync flag. It does not affect the
