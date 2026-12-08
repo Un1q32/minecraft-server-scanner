@@ -359,6 +359,19 @@ body.resizing * {
   position: relative;
 }
 
+.versionCharts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.versionCharts .dailyChart {
+  flex: 1 1 460px;
+  width: auto;
+  min-width: 0;
+}
+
 .dailyChart {
   display: block;
   width: 100%;

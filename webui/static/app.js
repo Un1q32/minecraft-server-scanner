@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "28";
+const ASSET_VERSION = "29";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -91,6 +91,7 @@ const onlineTitle = document.getElementById("onlineTitle");
 const versionsView = document.getElementById("versionsView");
 const versionsViewTab = document.getElementById("versionsViewTab");
 const versionChart = document.getElementById("versionChart");
+const versionOtherChart = document.getElementById("versionOtherChart");
 const versionTip = document.getElementById("versionTip");
 const versionEmpty = document.getElementById("versionEmpty");
 const versionsTitle = document.getElementById("versionsTitle");
@@ -133,6 +134,8 @@ let onlineGeom = null;
 let onlineRenderPending = false;
 let versionData = null;
 let versionGeom = null;
+let versionOtherData = null;
+let versionOtherGeom = null;
 let versionRenderPending = false;
 
 // ------------------------------------------------------------------ helpers
@@ -1856,10 +1859,21 @@ function buildVersionDistribution(groups) {
       (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
     );
   }
-  if (categories.length > VERSION_MAX_SLICES) {
-    const kept = categories.slice(0, VERSION_MAX_SLICES - 1);
+  return limitVersionCategories(categories);
+}
+
+function limitVersionCategories(categories) {
+  let list = categories.map((category) => ({
+    label: category.label,
+    count: category.count,
+    subs: category.subs,
+  }));
+  let otherCategories = [];
+  if (list.length > VERSION_MAX_SLICES) {
+    otherCategories = list.slice(VERSION_MAX_SLICES - 1);
+    const kept = list.slice(0, VERSION_MAX_SLICES - 1);
     const other = { label: "Other", count: 0, subs: new Map() };
-    for (const category of categories.slice(VERSION_MAX_SLICES - 1)) {
+    for (const category of otherCategories) {
       other.count += category.count;
       for (const [name, count] of category.subs) {
         other.subs.set(name, (other.subs.get(name) || 0) + count);
@@ -1869,40 +1883,28 @@ function buildVersionDistribution(groups) {
       (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
     );
     kept.push(other);
-    categories = kept;
+    list = kept;
   }
-  categories.forEach((category, index) => {
+  list.forEach((category, index) => {
     category.color = category.label === "Other"
       ? "#9e9e9e"
       : VERSION_COLORS[index % VERSION_COLORS.length];
   });
-  const total = categories.reduce((sum, category) => sum + category.count, 0);
-  return { total, categories };
+  const total = list.reduce((sum, category) => sum + category.count, 0);
+  return { total, categories: list, otherCategories };
 }
 
-function drawVersionChart() {
-  const data = versionData;
-  const hover = versionGeom ? versionGeom.hover : -1;
-  const selected = versionGeom ? versionGeom.selected : -1;
+function drawVersionPie(canvas, data, previous) {
+  const hover = previous ? previous.hover : -1;
+  const selected = previous ? previous.selected : -1;
   const active = hover >= 0 ? hover : selected;
-  if (!data || !data.total || !data.categories.length) {
-    versionGeom = null;
-    versionChart.hidden = true;
-    versionEmpty.hidden = false;
-    versionEmpty.textContent = "No version data recorded yet.";
-    return;
-  }
-  versionChart.hidden = false;
-  versionEmpty.hidden = true;
-
-  const narrow = (versionChart.clientWidth || 800) < 700;
+  const narrow = (canvas.clientWidth || 800) < 560;
   const categories = data.categories;
   const rowHeight = narrow ? 18 : 20;
   let height;
   if (narrow) {
-    const width = versionChart.clientWidth || 360;
+    const width = canvas.clientWidth || 360;
     const pieRadius = Math.min(width * 0.30, 120);
-    // Pie center is radius + 20, and the legend starts below it.
     const legendTop = pieRadius * 2 + 44;
     height = Math.ceil(Math.max(
       520,
@@ -1911,7 +1913,7 @@ function drawVersionChart() {
   } else {
     height = Math.max(420, categories.length * rowHeight + 48);
   }
-  const { ctx, w, h, text } = chartSetup(versionChart, height);
+  const { ctx, w, h, text } = chartSetup(canvas, height);
   const total = data.total;
   let cx;
   let cy;
@@ -1981,7 +1983,35 @@ function drawVersionChart() {
     ctx.globalAlpha = 1;
   }
 
-  versionGeom = { cx, cy, radius, categories, total, hover, selected };
+  return { cx, cy, radius, categories, total, hover, selected };
+}
+
+function drawVersionChart() {
+  const data = versionData;
+  if (!data || !data.total || !data.categories.length) {
+    versionGeom = null;
+    versionChart.hidden = true;
+    versionOtherChart.hidden = true;
+    versionOtherGeom = null;
+    versionEmpty.hidden = false;
+    versionEmpty.textContent = "No version data recorded yet.";
+    return;
+  }
+  versionChart.hidden = false;
+  versionEmpty.hidden = true;
+  versionGeom = drawVersionPie(versionChart, data, versionGeom);
+}
+
+function drawVersionOtherChart() {
+  if (!versionOtherData || !versionOtherData.total ||
+      !versionOtherData.categories.length) {
+    versionOtherChart.hidden = true;
+    versionOtherGeom = null;
+    return;
+  }
+  versionOtherChart.hidden = false;
+  versionOtherGeom = drawVersionPie(
+    versionOtherChart, versionOtherData, versionOtherGeom);
 }
 
 function scheduleVersionRender() {
@@ -1993,18 +2023,19 @@ function scheduleVersionRender() {
     versionRenderPending = false;
     if (currentView === "versions") {
       drawVersionChart();
+      drawVersionOtherChart();
     }
   });
 }
 
-function versionIndexAt(clientX, clientY) {
-  if (!versionGeom) {
+function versionIndexAt(canvas, geom, clientX, clientY) {
+  if (!geom) {
     return -1;
   }
-  const rect = versionChart.getBoundingClientRect();
-  const dx = clientX - rect.left - versionGeom.cx;
-  const dy = clientY - rect.top - versionGeom.cy;
-  if (Math.hypot(dx, dy) > versionGeom.radius + 6) {
+  const rect = canvas.getBoundingClientRect();
+  const dx = clientX - rect.left - geom.cx;
+  const dy = clientY - rect.top - geom.cy;
+  if (Math.hypot(dx, dy) > geom.radius + 6) {
     return -1;
   }
   let angle = Math.atan2(dy, dx) + Math.PI / 2;
@@ -2012,24 +2043,23 @@ function versionIndexAt(clientX, clientY) {
     angle += Math.PI * 2;
   }
   let accumulated = 0;
-  for (let i = 0; i < versionGeom.categories.length; i += 1) {
-    const span = (versionGeom.categories[i].count / versionGeom.total) *
-                 Math.PI * 2;
+  for (let i = 0; i < geom.categories.length; i += 1) {
+    const span = (geom.categories[i].count / geom.total) * Math.PI * 2;
     if (angle < accumulated + span) {
       return i;
     }
     accumulated += span;
   }
-  return versionGeom.categories.length - 1;
+  return geom.categories.length - 1;
 }
 
-function showVersionTip(index, clientX, clientY) {
-  if (!versionGeom || index < 0 || index >= versionGeom.categories.length) {
+function showVersionTip(geom, index, clientX, clientY) {
+  if (!geom || index < 0 || index >= geom.categories.length) {
     versionTip.hidden = true;
     return;
   }
-  const category = versionGeom.categories[index];
-  const percent = ((category.count / versionGeom.total) * 100).toFixed(1);
+  const category = geom.categories[index];
+  const percent = ((category.count / geom.total) * 100).toFixed(1);
   const lines = [
     `${category.label} — ${percent}% (${category.count.toLocaleString()})`,
   ];
@@ -2062,12 +2092,12 @@ function showVersionTip(index, clientX, clientY) {
   versionTip.style.top = `${y}px`;
 }
 
-function openVersionDetails(index) {
-  if (!versionGeom || index < 0 || index >= versionGeom.categories.length) {
+function openVersionDetails(geom, index) {
+  if (!geom || index < 0 || index >= geom.categories.length) {
     return;
   }
-  const category = versionGeom.categories[index];
-  const percent = ((category.count / versionGeom.total) * 100).toFixed(1);
+  const category = geom.categories[index];
+  const percent = ((category.count / geom.total) * 100).toFixed(1);
   versionDetailsTitle.textContent =
     `${category.label} — ${percent}% (${category.count.toLocaleString()})`;
   versionDetailsTitle.title = versionDetailsTitle.textContent;
@@ -2087,8 +2117,8 @@ function openVersionDetails(index) {
     row.append(label, value);
     versionDetailsList.appendChild(row);
   }
-  versionGeom.selected = index;
-  versionGeom.hover = -1;
+  geom.selected = index;
+  geom.hover = -1;
   versionTip.hidden = true;
   versionDetails.hidden = false;
   scheduleVersionRender();
@@ -2099,8 +2129,39 @@ function closeVersionDetails() {
   if (versionGeom) {
     versionGeom.selected = -1;
     versionGeom.hover = -1;
-    scheduleVersionRender();
   }
+  if (versionOtherGeom) {
+    versionOtherGeom.selected = -1;
+    versionOtherGeom.hover = -1;
+  }
+  scheduleVersionRender();
+}
+
+function showVersionOtherPie(mainIndex) {
+  if (!versionData || !versionData.otherCategories ||
+      !versionData.otherCategories.length) {
+    return false;
+  }
+  if (!versionOtherData) {
+    versionOtherData = limitVersionCategories(versionData.otherCategories);
+  }
+  if (versionGeom) {
+    versionGeom.selected = mainIndex;
+    versionGeom.hover = -1;
+  }
+  versionOtherGeom = null;
+  versionDetails.hidden = true;
+  versionTip.hidden = true;
+  versionOtherChart.hidden = false;
+  scheduleVersionRender();
+  return true;
+}
+
+function hideVersionOtherPie() {
+  versionOtherData = null;
+  versionOtherGeom = null;
+  versionOtherChart.hidden = true;
+  scheduleVersionRender();
 }
 
 function renderVersions() {
@@ -2109,6 +2170,7 @@ function renderVersions() {
   }
   versionsTitle.textContent = "MINECRAFT VERSION DISTRIBUTION";
   drawVersionChart();
+  drawVersionOtherChart();
 }
 
 function loadVersions(prefix = "") {
@@ -2131,6 +2193,9 @@ function loadVersions(prefix = "") {
     versionGeom.hover = -1;
     versionGeom.selected = -1;
   }
+  versionOtherData = null;
+  versionOtherGeom = null;
+  versionOtherChart.hidden = true;
   renderVersions();
   if (!versionData.total) {
     setStatus(`${prefix}No version data recorded.`);
@@ -2175,6 +2240,9 @@ function setView(view) {
     versionGeom.hover = -1;
     versionGeom.selected = -1;
   }
+  versionOtherData = null;
+  versionOtherGeom = null;
+  versionOtherChart.hidden = true;
   if (target === "daily") {
     if (mc) {
       loadDaily();
@@ -2258,17 +2326,18 @@ versionChart.addEventListener("mousemove", (event) => {
   if (!versionGeom) {
     return;
   }
-  const index = versionIndexAt(event.clientX, event.clientY);
+  const index = versionIndexAt(
+    versionChart, versionGeom, event.clientX, event.clientY);
   if (index === versionGeom.hover) {
     if (index >= 0) {
-      showVersionTip(index, event.clientX, event.clientY);
+      showVersionTip(versionGeom, index, event.clientX, event.clientY);
     }
     return;
   }
   versionGeom.hover = index;
   scheduleVersionRender();
   if (index >= 0) {
-    showVersionTip(index, event.clientX, event.clientY);
+    showVersionTip(versionGeom, index, event.clientX, event.clientY);
   } else {
     versionTip.hidden = true;
   }
@@ -2283,9 +2352,65 @@ versionChart.addEventListener("mouseleave", () => {
 });
 
 versionChart.addEventListener("click", (event) => {
-  const index = versionIndexAt(event.clientX, event.clientY);
+  if (!versionGeom) {
+    return;
+  }
+  const index = versionIndexAt(
+    versionChart, versionGeom, event.clientX, event.clientY);
+  if (index < 0) {
+    closeVersionDetails();
+    hideVersionOtherPie();
+    return;
+  }
+  const category = versionGeom.categories[index];
+  if (category.label === "Other" && versionData &&
+      versionData.otherCategories && versionData.otherCategories.length) {
+    showVersionOtherPie(index);
+  } else {
+    hideVersionOtherPie();
+    openVersionDetails(versionGeom, index);
+  }
+});
+
+versionOtherChart.addEventListener("mousemove", (event) => {
+  if (!versionOtherGeom) {
+    return;
+  }
+  const index = versionIndexAt(
+    versionOtherChart, versionOtherGeom, event.clientX, event.clientY);
+  if (index === versionOtherGeom.hover) {
+    if (index >= 0) {
+      showVersionTip(
+        versionOtherGeom, index, event.clientX, event.clientY);
+    }
+    return;
+  }
+  versionOtherGeom.hover = index;
+  scheduleVersionRender();
   if (index >= 0) {
-    openVersionDetails(index);
+    showVersionTip(
+      versionOtherGeom, index, event.clientX, event.clientY);
+  } else {
+    versionTip.hidden = true;
+  }
+});
+
+versionOtherChart.addEventListener("mouseleave", () => {
+  versionTip.hidden = true;
+  if (versionOtherGeom && versionOtherGeom.hover >= 0) {
+    versionOtherGeom.hover = -1;
+    scheduleVersionRender();
+  }
+});
+
+versionOtherChart.addEventListener("click", (event) => {
+  if (!versionOtherGeom) {
+    return;
+  }
+  const index = versionIndexAt(
+    versionOtherChart, versionOtherGeom, event.clientX, event.clientY);
+  if (index >= 0) {
+    openVersionDetails(versionOtherGeom, index);
   } else {
     closeVersionDetails();
   }
