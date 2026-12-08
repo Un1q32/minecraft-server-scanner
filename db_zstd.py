@@ -23,7 +23,7 @@ try:
 except ImportError:
     _zstd = None
 
-DEFAULT_LEVEL = 1
+DEFAULT_LEVEL = 6
 
 
 def zstd_available() -> bool:

@@ -2185,8 +2185,10 @@ def main(argv=None):
                          "(default: <db>.zst; use --no-web-db-zst to disable)")
     ap.add_argument("--no-web-db-zst", action="store_true",
                     help="do not maintain the default <db>.zst snapshot")
-    ap.add_argument("--web-db-zst-level", type=int, default=1, metavar="N",
-                    help="zstd level for --web-db-zst (default: 1)")
+    ap.add_argument("--web-db-zst-level", type=int,
+                    default=db_zstd.DEFAULT_LEVEL, metavar="N",
+                    help="zstd level for --web-db-zst "
+                         f"(default: {db_zstd.DEFAULT_LEVEL})")
     ap.add_argument("--dedupe", action="store_true",
                     help="merge same-host duplicate ports, compact servers.db, "
                          "then exit")

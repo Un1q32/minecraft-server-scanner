@@ -836,7 +836,7 @@ serves with `--web-db-zst PATH`, or disable it with `--no-web-db-zst`:
 
     python3 dbserver.py ... \
         --web-db-zst /srv/www/mc-scanner/servers.db.zst \
-        --web-db-zst-level 1
+        --web-db-zst-level 6
 
 If the database is maintained elsewhere, use `webui/compress_db.py` instead;
 it watches the DB/WAL mtimes and supports `--once` for a timer:
@@ -853,19 +853,20 @@ with `mcscan.py --dedupe`.
     python3 webui/compress_db.py \
         --db /path/servers.db \
         --out /path/servers.db.zst \
-        --interval 120 --level 1
+        --interval 120 --level 6
 
 Both use `VACUUM INTO` for a consistent snapshot, compress it with zstd,
 and atomically replace the output. The temporary `.db-snapshot-*.db` file
 and its SQLite sidecars are removed after each attempt, and both entry
-points delete stale ones left by a killed process at startup. Level 1 is
-the default: on the 127 MB
-test database it made a 109 MB snapshot and a 47 MB file in well under a
-second; level 3 saved only ~3 MB for several times the CPU. Level 1 is the
-right tradeoff for a continuously refreshed file. A Raspberry Pi will take
-a few seconds, and an SD card will see the snapshot writes, so raise the
-interval there. Python 3.14's `compression.zstd` is used when available;
-otherwise the `zstd` command-line tool is required.
+points delete stale ones left by a killed process at startup. Level 6 is
+the default: on the current ~806 MB database it produced a 154.5 MiB
+snapshot in about 0.7 s, versus 211.5 MiB at level 1. Level 10 reached
+146.4 MiB in about 2.9 s, and level 19 reached 135.4 MiB in about 26 s.
+Level 6 is a good balance for a continuously refreshed file; raise it only
+if download size matters more than snapshot CPU. A Raspberry Pi will take
+longer, and an SD card will see the snapshot writes, so raise the interval
+there. Python 3.14's `compression.zstd` is used when available; otherwise
+the `zstd` command-line tool is required.
 
 `mcscan.py --download-db` also uses the cached snapshot: if the client
 advertises zstd and the cached file matches the current DB/WAL state,
