@@ -410,7 +410,7 @@ fresh—the round falls back to the oldest `/20` blocks around known servers.
 Offline servers are included, up to 512 blocks are considered per round, and
 each scanned chunk marks every known server in those blocks as rescanned,
 whether or not its handshake answered. A block is eligible again once every
-known server in it was last covered more than 60 minutes ago; priority follows
+known server in it was last covered more than 6 hours ago; priority follows
 the oldest server in the block. This prevents small databases from
 immediately rescanning the same few blocks instead of running broader
 discovery strategies such as `slash0`. `slash16a` and `slash16b` normal
