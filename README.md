@@ -409,11 +409,15 @@ nothing due—common when a high-resolution node keeps every `last_seen`
 fresh—the round falls back to the oldest `/20` blocks around known servers.
 Offline servers are included, up to 512 blocks are considered per round, and
 each scanned chunk marks every known server in those blocks as rescanned,
-whether or not its handshake answered. A block becomes eligible again after
-one day. `slash16a` and `slash16b` normal rounds also mark every known server
-inside their `/16` ranges, so broad scans and the block fallback share the
-same coverage record. This keeps `/20` neighborhoods cycling even when exact
-server rescans are handled entirely by another node.
+whether or not its handshake answered. A block is eligible again once every
+known server in it was last covered more than 60 minutes ago; priority follows
+the oldest server in the block. This prevents small databases from
+immediately rescanning the same few blocks instead of running broader
+discovery strategies such as `slash0`. `slash16a` and `slash16b` normal
+rounds also mark every known server inside their `/16` ranges, so broad scans
+and the block fallback share the same coverage record. This keeps `/20`
+neighborhoods cycling even when exact server rescans are handled entirely by
+another node.
 
 Older-with-25565 hosts are diluted
 into their `/20` so a rescan doesn't burst at known addresses; the

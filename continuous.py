@@ -78,7 +78,7 @@ DEFAULT_RESCAN_EVERY = 2        # normal rounds between rescan rounds
 HIGH_RES_RESCAN_SPACING = 1800  # --high-res: 30 minutes between rescans
 HIGH_RES_PLAYER_SPACING = 300   # --high-res: 5 minutes for servers with players
 RESCAN_BLOCK_PREFIX = 20        # fallback sweep: /20 around known servers
-RESCAN_BLOCK_EVERY = 86400      # rescan a /20 block at most once per day
+RESCAN_BLOCK_EVERY = 3600       # cooldown before a /20 block is eligible
 RESCAN_BLOCK_LIMIT = 512        # blocks considered per rescan round
 RESCAN_BLOCK_CHUNK = 32         # blocks per time-boxed sweep
 RESCAN_PY_MAX = 100             # tiny port groups: ping directly, no masscan
@@ -287,13 +287,15 @@ def _block_cidr(key, prefix_len):
 def strat_slash20_rescan(rows, base_ports=None):
     """Oldest /20 blocks around known servers, for the rescan fallback.
 
-    A block is due when its oldest known server has not been covered by a
-    block-level sweep in ``RESCAN_BLOCK_EVERY`` seconds.  Offline servers
-    are included; after the sweep the caller marks every known server in
-    the scanned blocks, responding or not.
+    A block is due once every known server in it has been covered by a
+    block-level sweep at least ``RESCAN_BLOCK_EVERY`` seconds ago.  Using
+    the newest timestamp avoids rescanning a block just because a new
+    server appeared in it, while priority still follows the oldest server.
+    Offline servers are included; after the sweep the caller marks every
+    known server in the scanned blocks, responding or not.
     """
     cutoff = _now() - RESCAN_BLOCK_EVERY
-    oldest = {}
+    blocks = {}
     for row in rows:
         key = _block_key(row.get("ip_port", ""), RESCAN_BLOCK_PREFIX)
         if key is None:
@@ -302,13 +304,19 @@ def strat_slash20_rescan(rows, base_ports=None):
             last = float(row.get("last_rescanned") or 0)
         except Exception:
             last = 0.0
-        previous = oldest.get(key)
-        if previous is None or last < previous:
-            oldest[key] = last
-    due = [(key, last) for key, last in oldest.items() if last < cutoff]
+        current = blocks.get(key)
+        if current is None:
+            blocks[key] = [last, last]
+        else:
+            if last < current[0]:
+                current[0] = last
+            if last > current[1]:
+                current[1] = last
+    due = [(key, oldest) for key, (oldest, newest) in blocks.items()
+           if newest < cutoff]
     due.sort(key=lambda item: (item[1], item[0]))
     return ([_block_cidr(key, RESCAN_BLOCK_PREFIX)
-             for key, _last in due[:RESCAN_BLOCK_LIMIT]],
+             for key, _oldest in due[:RESCAN_BLOCK_LIMIT]],
             _base_ports(base_ports))
 
 
