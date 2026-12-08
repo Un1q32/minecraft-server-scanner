@@ -159,7 +159,8 @@ public final class ServerDatabase {
 			open();
 			return true;
 		} catch (SQLException e) {
-			McdbBrowserClient.LOGGER.warn("Cached server list is unreadable, downloading it again", e);
+			// A cached DB with an older schema is not an error: return false
+			// so load() downloads a current snapshot instead.
 			return false;
 		}
 	}
