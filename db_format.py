@@ -29,8 +29,11 @@ stored first-seen date is replaced with that return time.
 ``server_online_history`` stores the shared server's hourly online/total
 server counts for the web viewer graph.
 
-SQLite's ``PRAGMA user_version`` marks the format.  Only the current format
-is accepted; older databases are rejected instead of converted.
+Format 9 removes the per-row ``synced`` flag from ``server_history``.
+Pending uploads live in the small ``server_history_unsynced`` side table
+instead, so history rows do not carry a one-byte flag for every sighting.
+Format 8 databases are upgraded in place once, then vacuumed; older formats
+are rejected.
 """
 
 from __future__ import annotations
@@ -40,13 +43,14 @@ import sqlite3
 import time
 import unicodedata
 
-CURRENT_FORMAT = 8
+CURRENT_FORMAT = 9
 BASE_FORMAT = 1
 STATE_TABLE = "server_state"
 SERVER_VIEW = "servers"
 SERVER_IDS_TABLE = "server_ids"
 FIRST_SEEN_TABLE = "server_first_seen"
 ONLINE_HISTORY_TABLE = "server_online_history"
+HISTORY_UNSYNCED_TABLE = "server_history_unsynced"
 
 SERVER_IDS_SCHEMA = (
     "CREATE TABLE IF NOT EXISTS server_ids ("
@@ -119,16 +123,21 @@ HISTORY_TABLES = (
     " players_online INTEGER,"
     " max_players INTEGER,"
     " players TEXT,"
-    " synced INTEGER DEFAULT 0,"
     " PRIMARY KEY (server_id, seen_at)"
     ")",
 )
 
+# Only pending local sightings live here.  On a shared server this table is
+# normally empty; on a scanner it holds the rows waiting for the next upload.
+HISTORY_UNSYNCED_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS server_history_unsynced ("
+    " server_id INTEGER NOT NULL,"
+    " seen_at INTEGER NOT NULL,"
+    " PRIMARY KEY (server_id, seen_at)"
+    ") WITHOUT ROWID"
+)
+
 HISTORY_INDEXES = (
-    # Only unsynced rows need upload indexes.  After a sync these are
-    # nearly empty instead of indexing the entire history.
-    "CREATE INDEX IF NOT EXISTS idx_server_history_unsynced"
-    " ON server_history(seen_at ASC) WHERE synced=0",
     # The User Log only needs sightings that actually sampled players.
     "CREATE INDEX IF NOT EXISTS idx_server_history_players_time"
     " ON server_history(seen_at DESC) WHERE players IS NOT NULL",
@@ -143,6 +152,7 @@ def init_history_schema(con: sqlite3.Connection):
     con.execute(SERVER_IDS_SCHEMA)
     con.execute(SERVER_FIRST_SEEN_SCHEMA)
     con.execute(SERVER_ONLINE_HISTORY_SCHEMA)
+    con.execute(HISTORY_UNSYNCED_SCHEMA)
     for statement in HISTORY_TABLES:
         con.execute(statement)
     if object_type(con, STATE_TABLE) == "table":
@@ -188,7 +198,8 @@ def ensure_view(con: sqlite3.Connection, recreate: bool = False):
             return
         con.execute("DROP VIEW servers")
     elif existing not in (None, "view"):
-        raise RuntimeError("servers is not a view; this database is not format 8")
+        raise RuntimeError(
+            f"servers is not a view; this database is not format {CURRENT_FORMAT}")
     con.execute(SERVER_VIEW_SQL)
 
 
@@ -398,6 +409,22 @@ def ensure_first_seen(con: sqlite3.Connection, ip_port, fallback=0) -> bool:
     return True
 
 
+def mark_history_unsynced(con, server_id, seen_at):
+    """Queue one history key for upload to the shared DB."""
+    con.execute(
+        "INSERT OR IGNORE INTO server_history_unsynced(server_id, seen_at)"
+        " VALUES (?, ?)", (server_id, seen_at))
+
+
+def clean_unsynced_history(con):
+    """Drop queue entries whose history row no longer exists."""
+    con.execute(
+        "DELETE FROM server_history_unsynced"
+        " WHERE NOT EXISTS (SELECT 1 FROM server_history h"
+        "  WHERE h.server_id=server_history_unsynced.server_id"
+        "    AND h.seen_at=server_history_unsynced.seen_at)")
+
+
 def _insert_history(con, ip_port, seen_at, players_online, max_players,
                     names=(), synced=0, merge=False):
     try:
@@ -421,15 +448,15 @@ def _insert_history(con, ip_port, seen_at, players_online, max_players,
                 " WHERE server_id=? AND seen_at=?",
                 (players, server_id, seen_at))
             if players:
-                con.execute(
-                    "UPDATE server_history SET synced=0"
-                    " WHERE server_id=? AND seen_at=?", (server_id, seen_at))
+                mark_history_unsynced(con, server_id, seen_at)
             return
-    con.execute(
+    cur = con.execute(
         "INSERT OR IGNORE INTO server_history"
-        " (server_id, seen_at, players_online, max_players, players, synced)"
-        " VALUES (?, ?, ?, ?, ?, ?)",
-        (server_id, seen_at, players_online, max_players, players, synced))
+        " (server_id, seen_at, players_online, max_players, players)"
+        " VALUES (?, ?, ?, ?, ?)",
+        (server_id, seen_at, players_online, max_players, players))
+    if synced == 0 and cur.rowcount:
+        mark_history_unsynced(con, server_id, seen_at)
 
 
 # Activity history retention and thinning.  Sighting rows power the
@@ -460,7 +487,10 @@ def prune_history(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SEC
         "               WHERE older.server_id = server_history.server_id"
         "                 AND older.seen_at < server_history.seen_at)",
         (cutoff,))
-    return max(0, int(cur.rowcount or 0))
+    removed = max(0, int(cur.rowcount or 0))
+    if removed:
+        clean_unsynced_history(con)
+    return removed
 
 
 def prune_activity(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SECONDS,
@@ -542,6 +572,8 @@ def prune_activity(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SE
     thinned = int(con.execute(
         "SELECT COUNT(*) FROM history_prune_ids").fetchone()[0] or 0)
     con.execute("DROP TABLE IF EXISTS temp.history_prune_ids")
+    if thinned:
+        clean_unsynced_history(con)
     return {"removed_old": removed_old, "thinned": thinned}
 
 
@@ -752,6 +784,10 @@ def deduplicate_ports(con, min_ports=DEDUPE_MIN_PORTS, mark_dirty=True):
                     f" (SELECT server_id FROM server_ids"
                     f"  WHERE ip_port IN ({marks}))", chunk)
                 removed_history += max(0, cur.rowcount)
+                con.execute(
+                    f"DELETE FROM server_history_unsynced WHERE server_id IN"
+                    f" (SELECT server_id FROM server_ids"
+                    f"  WHERE ip_port IN ({marks}))", chunk)
                 con.execute(
                     f"DELETE FROM server_first_seen WHERE server_id IN"
                     f" (SELECT server_id FROM server_ids"
@@ -1045,13 +1081,31 @@ def _init_current(con: sqlite3.Connection):
     con.commit()
 
 
-def ensure_format(con: sqlite3.Connection) -> int:
-    """Require the current schema; new empty databases are initialized.
+def _migrate_8_to_9(con: sqlite3.Connection):
+    """Move the per-row sync flag into the compact side table once."""
+    if object_type(con, "server_history") != "table":
+        raise UnsupportedFormatError(
+            "database has no server_history table; recreate it")
+    columns = set(_column_names(con, "server_history"))
+    con.execute("DROP INDEX IF EXISTS idx_server_history_unsynced")
+    con.execute(HISTORY_UNSYNCED_SCHEMA)
+    if "synced" in columns:
+        con.execute(
+            "INSERT OR IGNORE INTO server_history_unsynced(server_id, seen_at)"
+            " SELECT server_id, seen_at FROM server_history WHERE synced=0")
+        con.execute("ALTER TABLE server_history DROP COLUMN synced")
+    con.execute(f"PRAGMA user_version={CURRENT_FORMAT}")
+    con.commit()
+    # ALTER TABLE frees pages but does not shrink the file; compact once so
+    # the format upgrade actually reclaims the removed column.
+    try:
+        con.execute("VACUUM")
+    except Exception:
+        pass
 
-    Old database formats are rejected outright.  There is no in-place
-    conversion path any more: download a current snapshot or recreate the
-    database instead.
-    """
+
+def ensure_format(con: sqlite3.Connection) -> int:
+    """Require the current schema; empty databases and format 8 are upgraded."""
     version = detect_format(con)
     if version == 0:
         if _has_schema_objects(con):
@@ -1059,6 +1113,9 @@ def ensure_format(con: sqlite3.Connection) -> int:
                 "unsupported database format 0; recreate the database or "
                 "download a current snapshot")
         _init_current(con)
+        version = CURRENT_FORMAT
+    elif version == 8:
+        _migrate_8_to_9(con)
         version = CURRENT_FORMAT
     if version != CURRENT_FORMAT:
         raise UnsupportedFormatError(
@@ -1071,7 +1128,7 @@ def ensure_format(con: sqlite3.Connection) -> int:
                     else set(_column_names(con, "server_history")))
     if "server_id" not in history_cols:
         raise UnsupportedFormatError(
-            "database history is not format 8; recreate it")
+            f"database history is not format {CURRENT_FORMAT}; recreate it")
     init_history_schema(con)
     ensure_view(con, recreate=True)
     con.execute(f"PRAGMA user_version={CURRENT_FORMAT}")

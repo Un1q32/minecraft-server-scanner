@@ -726,6 +726,10 @@ def init_server_db():
                             " (SELECT server_id FROM server_ids"
                             "  WHERE ip_port=?)", drop)
                         con.executemany(
+                            "DELETE FROM server_history_unsynced"
+                            " WHERE server_id IN (SELECT server_id"
+                            "  FROM server_ids WHERE ip_port=?)", drop)
+                        con.executemany(
                             "DELETE FROM server_first_seen WHERE server_id IN"
                             " (SELECT server_id FROM server_ids"
                             "  WHERE ip_port=?)", drop)
@@ -1272,6 +1276,9 @@ def delete_servers_from_db(ip_ports):
             con.executemany("DELETE FROM server_state WHERE ip_port=?", rows)
             con.executemany(
                 "DELETE FROM server_history WHERE server_id IN"
+                " (SELECT server_id FROM server_ids WHERE ip_port=?)", rows)
+            con.executemany(
+                "DELETE FROM server_history_unsynced WHERE server_id IN"
                 " (SELECT server_id FROM server_ids WHERE ip_port=?)", rows)
             con.executemany(
                 "DELETE FROM server_first_seen WHERE server_id IN"
@@ -1885,7 +1892,8 @@ def netdb_collect_history_dirty(history_limit=NETDB_MAX_HISTORY_UPLOAD,
                 " h.max_players, h.players"
                 " FROM server_history h"
                 " JOIN server_ids i ON i.server_id=h.server_id"
-                " WHERE h.synced=0"
+                " JOIN server_history_unsynced u"
+                "   ON u.server_id=h.server_id AND u.seen_at=h.seen_at"
                 " ORDER BY h.seen_at ASC, i.ip_port ASC LIMIT ?",
                 (max(1, int(history_limit)),))]
             # Format 4 carries the roster on the history row; the separate
@@ -1905,7 +1913,7 @@ def netdb_mark_history_synced(history_rows, player_rows):
         try:
             if history_rows:
                 con.executemany(
-                    "UPDATE server_history SET synced=1"
+                    "DELETE FROM server_history_unsynced"
                     " WHERE server_id=(SELECT server_id FROM server_ids"
                     "  WHERE ip_port=?) AND seen_at=?",
                     [(r["ip_port"], r["seen_at"]) for r in history_rows])
@@ -1983,7 +1991,7 @@ def netdb_merge_history(history_rows, player_rows):
                 con.executemany(
                     "INSERT INTO server_history"
                     " (server_id, seen_at, players_online, max_players,"
-                    " players, synced) VALUES (?, ?, ?, ?, ?, 1)"
+                    " players) VALUES (?, ?, ?, ?, ?)"
                     " ON CONFLICT(server_id, seen_at) DO UPDATE SET"
                     " players=COALESCE(server_history.players,"
                     " excluded.players)", inserts)
@@ -2001,11 +2009,11 @@ def netdb_merge_history(history_rows, player_rows):
                     con.execute(
                         "INSERT OR IGNORE INTO server_history"
                         " (server_id, seen_at, players_online, max_players,"
-                        " players, synced) VALUES (?, ?, NULL, NULL, ?, 1)",
+                        " players) VALUES (?, ?, NULL, NULL, ?)",
                         (server_id, seen_at, merged))
                 elif merged != row[0]:
                     con.execute(
-                        "UPDATE server_history SET players=?, synced=1"
+                        "UPDATE server_history SET players=?"
                         " WHERE server_id=? AND seen_at=?",
                         (merged, server_id, seen_at))
             con.commit()
@@ -2459,6 +2467,10 @@ def _merge_previous_history(con):
                 prev_cols = set()
             has_players = "players" in prev_cols
             has_synced = "synced" in prev_cols
+            has_unsynced = con.execute(
+                "SELECT 1 FROM previous.sqlite_master"
+                " WHERE type='table' AND name='server_history_unsynced'"
+            ).fetchone() is not None
             has_server_id = "server_id" in prev_cols
             has_ids_table = con.execute(
                 "SELECT 1 FROM previous.sqlite_master"
@@ -2467,33 +2479,46 @@ def _merge_previous_history(con):
                 return
             join = (" JOIN previous.server_ids i"
                     " ON i.server_id=h.server_id") if has_server_id else ""
+            queue_join = ""
+            where = ""
+            if has_synced:
+                where = " WHERE h.synced=0"
+            elif has_unsynced:
+                queue_join = (" JOIN previous.server_history_unsynced u"
+                              " ON u.server_id=h.server_id"
+                              " AND u.seen_at=h.seen_at")
+            else:
+                return
             ip_expr = "i.ip_port" if has_server_id else "h.ip_port"
             select = [
                 f"{ip_expr} AS ip_port",
                 "CAST(h.seen_at AS INTEGER)",
                 "h.players_online", "h.max_players",
                 "h.players" if has_players else "NULL",
-                "h.synced" if has_synced else "0",
             ]
-            where = " WHERE h.synced=0" if has_synced else ""
             try:
                 main_ips = {str(r[0]) for r in con.execute(
                     "SELECT ip_port FROM main.server_state")}
             except Exception:
                 main_ips = set()
-            for ip_port, seen_at, online, maximum, players, synced in con.execute(
+            for ip_port, seen_at, online, maximum, players in con.execute(
                     f"SELECT {', '.join(select)}"
-                    f" FROM previous.server_history h{join}{where}"):
+                    f" FROM previous.server_history h{join}{queue_join}{where}"):
                 if ip_port not in main_ips:
                     continue
                 server_id = db_format.ensure_server_id(con, ip_port)
                 if server_id is None:
                     continue
-                con.execute(
+                cur = con.execute(
                     "INSERT OR IGNORE INTO main.server_history"
                     " (server_id, seen_at, players_online, max_players,"
-                    " players, synced) VALUES (?, ?, ?, ?, ?, 0)",
+                    " players) VALUES (?, ?, ?, ?, ?)",
                     (server_id, int(seen_at or 0), online, maximum, players))
+                if cur.rowcount:
+                    con.execute(
+                        "INSERT OR IGNORE INTO main.server_history_unsynced"
+                        " (server_id, seen_at) VALUES (?, ?)",
+                        (server_id, int(seen_at or 0)))
     finally:
         try:
             con.execute("DETACH DATABASE previous")
@@ -2521,8 +2546,7 @@ def _prepare_downloaded_db(path):
                 pass
         db_format.ensure_format(con)
         # Everything in a downloaded DB already came from the shared server.
-        # Most rows should already be synced; only fix the leftovers.
-        con.execute("UPDATE server_history SET synced=1 WHERE synced=0")
+        con.execute("DELETE FROM server_history_unsynced")
         base = db_format.base_table(con)
         cols = {str(r[1]) for r in con.execute(f"PRAGMA table_info({base})")}
         if not cols:
@@ -2836,6 +2860,7 @@ def netdb_replace_all(rows):
             con.execute("BEGIN IMMEDIATE")
             con.execute("DELETE FROM server_state")
             con.execute("DELETE FROM server_history")
+            con.execute("DELETE FROM server_history_unsynced")
             con.execute("DELETE FROM server_first_seen")
             for raw in rows or []:
                 if not isinstance(raw, dict):

@@ -49,7 +49,7 @@ JSON replies are zstd- or gzip-compressed when the request advertises them
 (zstd uses Python 3.14+ `compression.zstd`, else the `zstd` CLI when present;
 gzip is the fallback).
 
-* ``GET  /api/health``               -> ``{"ok": true, "servers": N, "notes": M, "format": 6, "now": T}``
+* ``GET  /api/health``               -> ``{"ok": true, "servers": N, "notes": M, "format": 9, "now": T}``
 * ``GET  /api/db``                   -> consistent compact SQLite snapshot
   (the whole database file, optionally zstd/gzip-compressed); the client
   derives row count/seq/format by opening it.  Used by
@@ -90,7 +90,7 @@ gzip is the fallback).
   separate ``players`` event list is accepted for wire compatibility but is
   empty for current clients.
   A missing endpoint on an outdated server is treated as "history
-  unsupported"; clients keep their rows unsynced until the server updates.
+  unsupported"; clients keep their history rows queued until the server updates.
 
 * ``GET  /api/notes/db``             -> consistent SQLite snapshot of the
   separate notes database (same auth/compression as ``/api/db``).
@@ -368,7 +368,7 @@ def init_db(db_path):
         # The server is the sync source; its history must not be marked as
         # pending upload when a client downloads the DB file.
         try:
-            con.execute("UPDATE server_history SET synced=1 WHERE synced=0")
+            con.execute("DELETE FROM server_history_unsynced")
         except Exception:
             pass
         db_format.ensure_view(con, recreate=added)
@@ -1952,8 +1952,8 @@ class Handler(BaseHTTPRequestHandler):
                             con.execute(
                                 "INSERT INTO server_history"
                                 " (server_id, seen_at, players_online,"
-                                " max_players, players, synced)"
-                                " VALUES (?, ?, ?, ?, ?, 1)"
+                                " max_players, players)"
+                                " VALUES (?, ?, ?, ?, ?)"
                                 " ON CONFLICT(server_id, seen_at) DO UPDATE SET"
                                 " players=COALESCE(server_history.players,"
                                 " excluded.players)",
@@ -1976,8 +1976,8 @@ class Handler(BaseHTTPRequestHandler):
                         con.execute(
                             "INSERT INTO server_history"
                             " (server_id, seen_at, players_online,"
-                            " max_players, players, synced)"
-                            " VALUES (?, ?, ?, ?, ?, 1)",
+                            " max_players, players)"
+                            " VALUES (?, ?, ?, ?, ?)",
                             (server_id, seen_at, online, maximum, players))
                     merged_history = con.total_changes - before
                     before = con.total_changes
@@ -2007,13 +2007,13 @@ class Handler(BaseHTTPRequestHandler):
                             con.execute(
                                 "INSERT OR IGNORE INTO server_history"
                                 " (server_id, seen_at, players_online,"
-                                " max_players, players, synced)"
-                                " VALUES (?, ?, NULL, NULL, ?, 1)",
+                                " max_players, players)"
+                                " VALUES (?, ?, NULL, NULL, ?)",
                                 (server_id, seen_at, merged))
                         elif merged != row[0]:
                             con.execute(
-                                "UPDATE server_history SET players=?,"
-                                " synced=1 WHERE server_id=? AND seen_at=?",
+                                "UPDATE server_history SET players=?"
+                                " WHERE server_id=? AND seen_at=?",
                                 (merged, server_id, seen_at))
                     merged_players = con.total_changes - before
                     con.commit()

@@ -910,8 +910,8 @@ SQLite checkpoint can still make a main-file/WAL pair inconsistent.
 
 ## Database format
 
-`servers.db` and the shared DB use format 8, marked with
-`PRAGMA user_version=8`.
+`servers.db` and the shared DB use format 9, marked with
+`PRAGMA user_version=9`.
 
 `server_history` stores a compact integer `server_id` plus `seen_at` as
 integer epoch seconds. `server_ids` maps each `ip_port` to its id once, and
@@ -921,18 +921,20 @@ surviving history row, so `first_seen`, `last_seen`, and `ip_port` stay
 available. Each history row carries its sampled `players` blob: activity
 names separated by `\x1f`, sorted, deduplicated, capped at 500.
 
-Old database formats are not converted. A database whose
-`PRAGMA user_version` is not 8 is rejected at startup, and sync/download
-requests from older scanners are rejected with HTTP 409. Replace an old
-local database with `mcscan.py --download-db` (or recreate it), and update
-all nodes before syncing with the shared server.
+Format 9 removes the per-row `synced` flag from `server_history`. Rows
+waiting to be uploaded are tracked in the compact
+`server_history_unsynced(server_id, seen_at)` side table instead. A format
+8 database is upgraded in place once on startup and vacuumed to reclaim
+the removed column. Older formats are rejected, and sync/download requests
+from older scanners are rejected with HTTP 409, so update all nodes before
+syncing with the shared server.
 
 `cracked` is an integer state: `0` = No, `1` = Yes, `NULL` =
 unset/unknown. `host` is `NULL` because it is redundant with `ip_port`.
 Empty `players_now` and `players_ever` lists are stored as `NULL`.
 
 Both local and shared databases have one history table: `server_history`
-(one row per sighting, including its roster blob). Format 8 stores a compact
+(one row per sighting, including its roster blob). Format 9 stores a compact
 `server_id` there; `server_ids` maps each `ip_port` to its id once.
 `server_first_seen` keeps the real discovery time permanently, independent
 of the 4-day activity window. `server_online_history` stores the shared
@@ -950,29 +952,28 @@ server applies the same policy to uploads: it drops sightings older than
 old or overly detailed history cannot be reintroduced by client syncs.
 The viewer JSON
 is capped at 5000 sighting points and 20000 player events; storage keeps
-only the retained rows. Upload indexes are partial (`WHERE synced=0`), so
-they shrink back to
-almost nothing after a sync; a partial
+only the retained rows. Pending uploads live in the small
+`server_history_unsynced` side table rather than in a per-row flag, so the
+queue shrinks back to empty after a sync; a partial
 `idx_server_history_players_time` index serves the User Log. Obsolete
 full-history indexes are dropped at startup. The shared server vacuums
 automatically when the freed space exceeds 10%; scanner nodes can run
 `mcscan.py --vacuum-db` when convenient.
 
-History is synced incrementally as well: local rows carry a `synced` flag,
-and `/api/history/sync` uploads unsynced sightings (including their roster
-blob) and pages new shared rows back using rowid cursors stored in
-`netdb.json` (`last_history_seq`; `last_player_seq` remains for old
-clients). The server row sync still sends first/last endpoints, so older
-clients keep working; newer clients fill in the full per-sighting history.
+History is synced incrementally as well: pending local sightings are
+queued in `server_history_unsynced`, and `/api/history/sync` uploads them
+(including their roster blob) and pages new shared rows back using rowid
+cursors stored in `netdb.json` (`last_history_seq`; `last_player_seq`
+remains for old clients). The server row sync still sends first/last
+endpoints, so older clients keep working; newer clients fill in the full
+per-sighting history.
 
-Sync clients send `"format": 6` in `/api/sync` and `/api/history/sync`.
+Sync clients send `"format": 9` in `/api/sync` and `/api/history/sync`.
 A missing or older field is rejected with HTTP 409 and a message telling
 the client to update the scanner and run `mcscan.py --download-db`; old
-clients can no longer push history or download rows. The server still
-represents rows in the format-2 wire shape at the sync boundary, so the
-conversion remains per row. Old clients that upload separate player events
-have them folded into the roster blob on the matching sighting until they
-are upgraded.
+clients can no longer push history or download rows. Old clients that
+upload separate player events have them folded into the roster blob on the
+matching sighting until they are upgraded.
 
 After merging, a client applies the server's maintenance rules locally:
 the same-host port-dedupe, 4-day retention, and 5/30-minute activity
