@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "26";
+const ASSET_VERSION = "27";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -1689,8 +1689,10 @@ const VERSION_COLORS = [
   ...CHART_COLORS,
   "#c27ba0", "#9fc5e8", "#b45f5f", "#6aa84f",
   "#d6a33a", "#5f9ea0", "#8e7cc3", "#d17b5e",
+  "#7f9c63", "#c98b5e", "#8c6bb1", "#d9a5b3",
+  "#7fb3a6", "#b0a160",
 ];
-const VERSION_MAX_SLICES = 14;
+const VERSION_MAX_SLICES = 20;
 
 function cleanVersionLabel(raw) {
   return String(raw || "")
@@ -1894,9 +1896,22 @@ function drawVersionChart() {
   versionEmpty.hidden = true;
 
   const narrow = (versionChart.clientWidth || 800) < 700;
-  const height = narrow ? 520 : 420;
-  const { ctx, w, h, text } = chartSetup(versionChart, height);
   const categories = data.categories;
+  const rowHeight = narrow ? 18 : 20;
+  let height;
+  if (narrow) {
+    const width = versionChart.clientWidth || 360;
+    const pieRadius = Math.min(width * 0.30, 120);
+    // Pie center is radius + 20, and the legend starts below it.
+    const legendTop = pieRadius * 2 + 44;
+    height = Math.ceil(Math.max(
+      520,
+      legendTop + categories.length * rowHeight + 12,
+    ));
+  } else {
+    height = Math.max(420, categories.length * rowHeight + 48);
+  }
+  const { ctx, w, h, text } = chartSetup(versionChart, height);
   const total = data.total;
   let cx;
   let cy;
@@ -1904,7 +1919,6 @@ function drawVersionChart() {
   let legendX;
   let legendY;
   let legendWidth;
-  const rowHeight = narrow ? 18 : 20;
   if (narrow) {
     radius = Math.min(w * 0.30, 120);
     cx = w / 2;
