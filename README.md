@@ -223,6 +223,12 @@ The server also records the number of servers currently marked online
 per hour. Change the interval with `--online-sample-every SECS` (0 disables);
 the web viewer's **Online / hour** tab graphs these samples.
 
+Incremental history delivery uses a small `history_changes` log. It is kept
+for six hours by default; change that with
+`--history-change-retention HOURS`. A client that has been offline longer
+than the retained window (or whose history epoch differs after a database
+rebuild) automatically downloads a fresh snapshot instead of missing rows.
+
 Full downloads use `GET /api/db`: the server makes a consistent compact
 snapshot with `VACUUM INTO` and streams the SQLite file itself, compressed
 with zstd when available (Python 3.14+ `compression.zstd` or a `zstd` CLI),
@@ -910,8 +916,8 @@ SQLite checkpoint can still make a main-file/WAL pair inconsistent.
 
 ## Database format
 
-`servers.db` and the shared DB use format 9, marked with
-`PRAGMA user_version=9`.
+`servers.db` and the shared DB use format 10, marked with
+`PRAGMA user_version=10`.
 
 `server_history` stores a compact integer `server_id` plus `seen_at` as
 integer epoch seconds. `server_ids` maps each `ip_port` to its id once, and
@@ -921,29 +927,40 @@ surviving history row, so `first_seen`, `last_seen`, and `ip_port` stay
 available. Each history row carries its sampled `players` blob: activity
 names separated by `\x1f`, sorted, deduplicated, capped at 500.
 
-Format 9 removes the per-row `synced` flag from `server_history`. Rows
-waiting to be uploaded are tracked in the compact
-`server_history_unsynced(server_id, seen_at)` side table instead. A format
-8 database is upgraded in place once on startup and vacuumed to reclaim
-the removed column. Older formats are rejected, and sync/download requests
-from older scanners are rejected with HTTP 409, so update all nodes before
-syncing with the shared server.
+Format 10 stores `server_history` `WITHOUT ROWID`, clustered by
+`(server_id, seen_at)`. The duplicate primary-key index is gone, which cuts
+the database roughly in half, and per-server history pages are sequential.
+Pending uploads still live in the compact
+`server_history_unsynced(server_id, seen_at)` side table. Formats 8 and 9 are
+upgraded in place once on startup (rebuilding the history table and
+vacuuming); older formats are rejected, and sync/download requests from older
+scanners are rejected with HTTP 409, so update all nodes before syncing with
+the shared server.
+
+Incremental history sync uses a small `history_changes(seq, server_id,
+seen_at, changed_at)` log instead of rowids. Only the latest insert/update
+per sighting is logged. The log is pruned after six hours by default; a
+client whose cursor falls behind the retained window is told to reset and
+installs a fresh snapshot. `db_meta.history_epoch` changes on migration or a
+database rebuild, so old rowid cursors are invalidated instead of silently
+skipping rows. Read-only viewer snapshots include the current log but do not
+depend on it.
 
 `cracked` is an integer state: `0` = No, `1` = Yes, `NULL` =
 unset/unknown. `host` is `NULL` because it is redundant with `ip_port`.
 Empty `players_now` and `players_ever` lists are stored as `NULL`.
 
 Both local and shared databases have one history table: `server_history`
-(one row per sighting, including its roster blob). Format 9 stores a compact
-`server_id` there; `server_ids` maps each `ip_port` to its id once.
-`server_first_seen` keeps the real discovery time permanently, independent
-of the 4-day activity window. `server_online_history` stores the shared
-server's hourly online/total server counts for the viewer graph. Only the
-last 4 days are retained, except each server's first and newest sighting
-(for last-seen dates and fallback first-seen values); the ever-seen names
-stay on `server_state.players_ever`. If a server was marked offline and
-comes back with a different MOTD, its `server_first_seen` value is replaced
-with the return time.
+(one row per sighting, including its roster blob). `server_ids` maps each
+`ip_port` to its id once. `server_first_seen` keeps the real discovery time
+permanently, independent of the 4-day activity window.
+`server_online_history` stores the shared server's hourly online/total server
+counts for the viewer graph. Only the last 4 days are retained, except each
+server's first and newest sighting (for last-seen dates and fallback
+first-seen values); the ever-seen names stay on
+`server_state.players_ever`. If a server was marked offline and comes back
+with a different MOTD, its `server_first_seen` value is replaced with the
+return time.
 `mcscan.py --prune-activity` removes the >4-day rows and also thins points
 that are closer than the rescan resolution (5 minutes for sightings with
 players, 30 minutes for empty ones), then vacuums the file. The shared
@@ -962,13 +979,16 @@ automatically when the freed space exceeds 10%; scanner nodes can run
 
 History is synced incrementally as well: pending local sightings are
 queued in `server_history_unsynced`, and `/api/history/sync` uploads them
-(including their roster blob) and pages new shared rows back using rowid
-cursors stored in `netdb.json` (`last_history_seq`; `last_player_seq`
-remains for old clients). The server row sync still sends first/last
+(including their roster blob) and pages new shared changes back using the
+`history_changes` cursor stored in `netdb.json`
+(`last_history_seq` plus `last_history_epoch`; `last_player_seq` remains for
+old clients). The server returns `history_floor`; when the cursor is below
+it, or the epoch differs, the reply carries `"reset": true` and the client
+downloads a fresh snapshot. The server row sync still sends first/last
 endpoints, so older clients keep working; newer clients fill in the full
 per-sighting history.
 
-Sync clients send `"format": 9` in `/api/sync` and `/api/history/sync`.
+Sync clients send `"format": 10` in `/api/sync` and `/api/history/sync`.
 A missing or older field is rejected with HTTP 409 and a message telling
 the client to update the scanner and run `mcscan.py --download-db`; old
 clients can no longer push history or download rows. Old clients that

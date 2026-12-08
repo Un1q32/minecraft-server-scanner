@@ -323,6 +323,8 @@ def cmd_sync(upload_only=False):
           f"notes_updated={summary.get('notes_updated', 0)}")
     if summary.get("history_unsupported"):
         print("history sync not supported by this server; local history kept.")
+    if summary.get("history_reset"):
+        print("history cursor expired; downloaded a fresh database snapshot.")
     if summary.get("notes_unsupported"):
         print("notes sync not supported by this server; skipped.")
     if summary.get("notes_error"):

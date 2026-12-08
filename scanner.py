@@ -1688,13 +1688,14 @@ def netdb_load_config():
         "last_seq": max(0, last_seq),
         "last_notes_seq": max(0, last_notes_seq),
         "last_history_seq": max(0, last_history_seq),
+        "last_history_epoch": str(data.get("last_history_epoch", "") or ""),
         "last_player_seq": max(0, last_player_seq),
     }
 
 
 def netdb_save_config(url=None, token=None, last_sync=None, last_seq=None,
                       last_notes_seq=None, last_history_seq=None,
-                      last_player_seq=None):
+                      last_history_epoch=None, last_player_seq=None):
     """Update netdb.json; omitted fields keep their current values."""
     cfg = netdb_load_config()
     if url is not None:
@@ -1709,6 +1710,8 @@ def netdb_save_config(url=None, token=None, last_sync=None, last_seq=None,
         cfg["last_notes_seq"] = int(last_notes_seq or 0)
     if last_history_seq is not None:
         cfg["last_history_seq"] = int(last_history_seq or 0)
+    if last_history_epoch is not None:
+        cfg["last_history_epoch"] = str(last_history_epoch or "")
     if last_player_seq is not None:
         cfg["last_player_seq"] = int(last_player_seq or 0)
     try:
@@ -2030,9 +2033,10 @@ def netdb_sync_history(url, token, timeout=None, compress=False,
     its sightings.  No history response is requested or transferred, and the
     local cursors are left untouched for a later full sync.
 
-    Uses rowid cursors on the server, so this is incremental.  Old servers
-    without /api/history/sync simply return unsupported and keep local rows
-    unsynced for a later server upgrade.
+    The shared server exposes a bounded change log, so this is incremental
+    while the cursor is inside the log window.  When the server reports a
+    reset (expired cursor or a different history epoch), the client installs
+    a fresh snapshot instead of silently missing history.
     """
     url = (url or "").strip().rstrip("/")
     token = (token or "").strip()
@@ -2040,6 +2044,7 @@ def netdb_sync_history(url, token, timeout=None, compress=False,
         raise ConnectionError("enter the shared-DB URL and token first")
     cfg = netdb_load_config()
     history_since = cfg.get("last_history_seq", 0) or 0
+    history_epoch = cfg.get("last_history_epoch", "") or ""
     player_since = cfg.get("last_player_seq", 0) or 0
     summary = {
         "history_uploaded": 0,
@@ -2057,6 +2062,7 @@ def netdb_sync_history(url, token, timeout=None, compress=False,
                 "history": history_up,
                 "players": players_up,
                 "history_since": history_since,
+                "history_epoch": history_epoch,
                 "player_since": player_since,
                 "limit": NETDB_HISTORY_PAGE,
                 "download": bool(download),
@@ -2068,6 +2074,22 @@ def netdb_sync_history(url, token, timeout=None, compress=False,
             if not isinstance(resp, dict) or not resp.get("has_history"):
                 summary["history_unsupported"] = True
                 break
+            if download and resp.get("reset"):
+                # Do not mark this round's uploads synced: the snapshot may
+                # have been produced before they committed.  Keeping them in
+                # the local queue lets the previous-DB merge preserve any row
+                # the snapshot missed.
+                summary["history_uploaded"] += len(history_up)
+                summary["player_events_uploaded"] += len(players_up)
+                summary["history_reset"] = True
+                try:
+                    netdb_download_file(url, token, timeout=timeout)
+                except NetdbDirectDownloadUnsupported:
+                    rows, max_seq, now = netdb_download_all(
+                        url, token, timeout=timeout)
+                    netdb_replace_all(rows)
+                    netdb_save_config(url, token, now, max_seq)
+                return summary
             netdb_mark_history_synced(history_up, players_up)
             history_down = []
             players_down = []
@@ -2083,11 +2105,17 @@ def netdb_sync_history(url, token, timeout=None, compress=False,
                 except Exception:
                     pass
                 try:
+                    history_epoch = str(resp.get("history_epoch")
+                                        or history_epoch)
+                except Exception:
+                    pass
+                try:
                     player_since = max(player_since,
                                        int(resp.get("player_seq", 0) or 0))
                 except Exception:
                     pass
                 netdb_save_config(last_history_seq=history_since,
+                                  last_history_epoch=history_epoch,
                                   last_player_seq=player_since)
             summary["history_uploaded"] += len(history_up)
             summary["player_events_uploaded"] += len(players_up)
@@ -2547,6 +2575,12 @@ def _prepare_downloaded_db(path):
         db_format.ensure_format(con)
         # Everything in a downloaded DB already came from the shared server.
         con.execute("DELETE FROM server_history_unsynced")
+        # The change log is a server-side sync cursor; a read-only client
+        # never uses it and it only makes the local file larger.
+        try:
+            con.execute("DELETE FROM history_changes")
+        except Exception:
+            pass
         base = db_format.base_table(con)
         cols = {str(r[1]) for r in con.execute(f"PRAGMA table_info({base})")}
         if not cols:
@@ -2656,11 +2690,17 @@ def _netdb_download_db(url, token, endpoint, target_file, prepare,
         total = 0
         done = 0
         history_seq_hdr = player_seq_hdr = None
+        history_epoch_hdr = ""
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             try:
                 history_seq_hdr = int(resp.headers.get("X-History-Seq"))
             except Exception:
                 history_seq_hdr = None
+            try:
+                history_epoch_hdr = str(
+                    resp.headers.get("X-History-Epoch") or "")
+            except Exception:
+                history_epoch_hdr = ""
             try:
                 player_seq_hdr = int(resp.headers.get("X-Player-Seq"))
             except Exception:
@@ -2800,12 +2840,13 @@ def _netdb_download_db(url, token, endpoint, target_file, prepare,
         except Exception:
             pass
         if endpoint == "/api/db" and history_seq_hdr is not None:
-            # The snapshot already contains all history up to this rowid.
-            # Start incremental history sync after it instead of downloading
-            # the entire shared history again.
+            # The snapshot already contains all history up to this change
+            # sequence.  Continue incremental history sync after it instead
+            # of downloading the entire shared history again.
             try:
                 netdb_save_config(
                     last_history_seq=history_seq_hdr,
+                    last_history_epoch=history_epoch_hdr,
                     last_player_seq=(player_seq_hdr
                                      if player_seq_hdr is not None else 0))
             except Exception:
@@ -2862,6 +2903,10 @@ def netdb_replace_all(rows):
             con.execute("DELETE FROM server_history")
             con.execute("DELETE FROM server_history_unsynced")
             con.execute("DELETE FROM server_first_seen")
+            try:
+                con.execute("DELETE FROM history_changes")
+            except Exception:
+                pass
             for raw in rows or []:
                 if not isinstance(raw, dict):
                     continue

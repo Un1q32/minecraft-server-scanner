@@ -49,7 +49,7 @@ JSON replies are zstd- or gzip-compressed when the request advertises them
 (zstd uses Python 3.14+ `compression.zstd`, else the `zstd` CLI when present;
 gzip is the fallback).
 
-* ``GET  /api/health``               -> ``{"ok": true, "servers": N, "notes": M, "format": 9, "now": T}``
+* ``GET  /api/health``               -> ``{"ok": true, "servers": N, "notes": M, "format": 10, "now": T}``
 * ``GET  /api/db``                   -> consistent compact SQLite snapshot
   (the whole database file, optionally zstd/gzip-compressed); the client
   derives row count/seq/format by opening it.  Used by
@@ -63,10 +63,10 @@ gzip is the fallback).
 
   Send ``"leave": true`` for an immediate clean-shutdown unregister.
 
-* ``POST /api/sync`` ``{"servers": [...], "since": <ts>, "format": 8}``
+* ``POST /api/sync`` ``{"servers": [...], "since": <ts>, "format": 10}``
   merges the upload, then returns rows with ``last_seen > since``. Formats
-  older than 8 are rejected with HTTP 409 so every node updates its
-  scanner/database before syncing again::
+  older than the current one are rejected with HTTP 409 so every node updates
+  its scanner/database before syncing again::
 
       {"servers": [...deltas...], "now": T, "merged": M, "total": N}
 
@@ -79,16 +79,20 @@ gzip is the fallback).
   merge both name lists.
 
 * ``POST /api/history/sync``
-  ``{"history": [...], "players": [...], "history_since": N, "player_since": N}``
-  merges uploaded sightings and returns new shared rows with rowid
-  cursors, so each client can page through the complete history::
+  ``{"history": [...], "players": [...], "history_since": N,
+  "history_epoch": "...", "player_since": N}``
+  merges uploaded sightings and returns new shared changes from a bounded
+  log, so each client can page through recent history::
 
       {"history": [...], "players": [...],
-       "history_seq": N, "player_seq": N, "has_history": true}
+       "history_seq": N, "history_floor": N, "history_epoch": "...",
+       "reset": false, "player_seq": N, "has_history": true}
 
   Each history row carries its sampled ``players`` roster blob.  The
   separate ``players`` event list is accepted for wire compatibility but is
-  empty for current clients.
+  empty for current clients.  When the client cursor is older than
+  ``history_floor`` or its epoch differs, ``reset`` is true and no partial
+  rows are returned; the client installs a full snapshot instead.
   A missing endpoint on an outdated server is treated as "history
   unsupported"; clients keep their history rows queued until the server updates.
 
@@ -781,7 +785,8 @@ def merge_row(con, row):
             row["first_seen"] or row["last_seen"] or fallback_now,
             row["last_seen"] or row["first_seen"] or fallback_now,
             row["players_online"], row["max_players"],
-            db_format.name_list(row["players_now"]), (), synced=1)
+            db_format.name_list(row["players_now"]), (), synced=1,
+            log_changes=True)
         db_format.set_first_seen(
             con, row["ip_port"],
             row["first_seen"] or row["last_seen"] or fallback_now,
@@ -890,7 +895,8 @@ def merge_row(con, row):
     db_format.insert_range(
         con, row["ip_port"], first_seen or row["first_seen"],
         row["last_seen"], row["players_online"], row["max_players"],
-        db_format.name_list(row["players_now"]), (), synced=1)
+        db_format.name_list(row["players_now"]), (), synced=1,
+        log_changes=True)
     db_format.set_first_seen(
         con, row["ip_port"], first_seen or row["first_seen"],
         replace=True)
@@ -1073,17 +1079,13 @@ class ZstdSnapshotWriter:
         self._last_error = ""
         self.meta_path = self.out_path + ".json"
 
-    def _history_seq(self):
+    def _history_state(self):
+        con = db_connect(self.db_path)
         try:
-            con = db_connect(self.db_path)
-            try:
-                return int(con.execute(
-                    "SELECT COALESCE(MAX(rowid), 0)"
-                    " FROM server_history").fetchone()[0] or 0)
-            finally:
-                con.close()
-        except Exception:
-            return 0
+            return (db_format.history_change_seq(con),
+                    db_format.history_epoch(con))
+        finally:
+            con.close()
 
     def _write_meta(self, meta):
         tmp = self.meta_path + ".tmp"
@@ -1152,12 +1154,13 @@ class ZstdSnapshotWriter:
                     print(f"web db snapshot: history prune failed: {exc}",
                           file=sys.stderr, flush=True)
                 source_state = db_zstd.db_state(self.db_path)
-                history_seq = self._history_seq()
+                history_seq, history_epoch = self._history_state()
                 before, after, seconds = db_zstd.snapshot_and_compress(
                     self.db_path, self.out_path, level=self.level)
                 self._write_meta({
                     "db_state": source_state,
                     "history_seq": history_seq,
+                    "history_epoch": history_epoch,
                     "player_seq": 0,
                     "db_size": before,
                     "zst_size": after,
@@ -1177,6 +1180,7 @@ class ZstdSnapshotWriter:
 
 
 HISTORY_PRUNE_INTERVAL = 3600
+_history_change_retention_seconds = db_format.HISTORY_CHANGE_RETENTION_SECONDS
 _last_history_prune = 0.0
 _history_prune_lock = threading.Lock()
 
@@ -1207,6 +1211,8 @@ def prune_database_history(db_path, force=False):
                                + int(stats.get("thinned", 0)))
                 else:
                     removed = db_format.prune_history(con)
+                db_format.prune_history_changes(
+                    con, _history_change_retention_seconds)
                 con.commit()
             finally:
                 con.close()
@@ -1219,7 +1225,8 @@ def dedupe_database(db_path):
     with _db_lock:
         con = db_connect(db_path)
         try:
-            stats = db_format.deduplicate_ports(con, mark_dirty=False)
+            stats = db_format.deduplicate_ports(con, mark_dirty=False,
+                                                log_changes=True)
             con.commit()
         except Exception:
             con.rollback()
@@ -1512,6 +1519,8 @@ class Handler(BaseHTTPRequestHandler):
                 return None
             with open(cached + ".json", "r", encoding="utf-8") as f:
                 meta = json.load(f)
+            if "history_epoch" not in meta or "history_seq" not in meta:
+                return None
             zst_size = int(meta.get("zst_size") or 0)
             if zst_size <= 0 or os.path.getsize(cached) != zst_size:
                 return None
@@ -1523,6 +1532,7 @@ class Handler(BaseHTTPRequestHandler):
                 return None
             meta["zst_size"] = zst_size
             meta["history_seq"] = int(meta.get("history_seq") or 0)
+            meta["history_epoch"] = str(meta.get("history_epoch") or "")
             meta["player_seq"] = int(meta.get("player_seq") or 0)
             meta["db_size"] = int(meta.get("db_size") or 0)
             return meta
@@ -1548,6 +1558,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_header(
                         "X-History-Seq",
                         str(int(cached.get("history_seq") or 0)))
+                    self.send_header(
+                        "X-History-Epoch",
+                        str(cached.get("history_epoch") or ""))
                     self.send_header(
                         "X-Player-Seq",
                         str(int(cached.get("player_seq") or 0)))
@@ -1575,17 +1588,18 @@ class Handler(BaseHTTPRequestHandler):
             # VACUUM INTO gives a consistent, compact snapshot (it reads
             # through the WAL) without the client doing row-by-row sync.
             history_seq = player_seq = 0
+            history_epoch = ""
             with self._db_guard() as locked:
                 if not locked:
                     return
                 src = db_connect(db_path)
                 try:
                     try:
-                        history_seq = int(src.execute(
-                            "SELECT COALESCE(MAX(rowid), 0)"
-                            " FROM server_history").fetchone()[0] or 0)
+                        history_seq = db_format.history_change_seq(src)
+                        history_epoch = db_format.history_epoch(src)
                     except Exception:
                         history_seq = 0
+                        history_epoch = ""
                     src.execute("VACUUM INTO ?", (tmp,))
                 finally:
                     src.close()
@@ -1645,6 +1659,7 @@ class Handler(BaseHTTPRequestHandler):
                                  f'attachment; filename="{filename}"')
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("X-History-Seq", str(history_seq))
+                self.send_header("X-History-Epoch", str(history_epoch))
                 self.send_header("X-Player-Seq", str(player_seq))
                 self.send_header("X-DB-Size", str(db_size))
                 if encoding:
@@ -1881,6 +1896,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             history_since = _clamp_seq(
                 payload.get("history_since", 0) or 0) or 0
+            client_epoch = str(payload.get("history_epoch") or "")[:64]
             player_since = _clamp_seq(
                 payload.get("player_since", 0) or 0) or 0
             try:
@@ -1938,48 +1954,53 @@ class Handler(BaseHTTPRequestHandler):
                         return id_cache[ip]
 
                     before = con.total_changes
+                    changed_keys = []
                     for (ip_port, seen_at), vals in sorted(
                             history_by_key.items()):
                         online, maximum, players = vals
                         server_id = sid(ip_port)
                         if server_id is None:
                             continue
-                        exact = con.execute(
-                            "SELECT 1 FROM server_history"
-                            " WHERE server_id=? AND seen_at=? LIMIT 1",
-                            (server_id, seen_at)).fetchone()
-                        if exact:
-                            con.execute(
-                                "INSERT INTO server_history"
-                                " (server_id, seen_at, players_online,"
-                                " max_players, players)"
-                                " VALUES (?, ?, ?, ?, ?)"
-                                " ON CONFLICT(server_id, seen_at) DO UPDATE SET"
-                                " players=COALESCE(server_history.players,"
-                                " excluded.players)",
-                                (server_id, seen_at, online, maximum,
-                                 players))
-                            continue
-                        has_players = ((online or 0) > 0 or bool(players))
-                        gap = (db_format.ACTIVITY_PLAYER_GAP_SECONDS
-                               if has_players
-                               else db_format.ACTIVITY_EMPTY_GAP_SECONDS)
-                        near = con.execute(
-                            "SELECT 1 FROM server_history"
-                            " WHERE server_id=? AND seen_at > ?"
-                            " AND seen_at < ? LIMIT 1",
-                            (server_id, seen_at - gap,
-                             seen_at + gap)).fetchone()
-                        if near is not None:
-                            rejected_history += 1
-                            continue
-                        con.execute(
-                            "INSERT INTO server_history"
+                        cur = con.execute(
+                            "INSERT OR IGNORE INTO server_history"
                             " (server_id, seen_at, players_online,"
                             " max_players, players)"
                             " VALUES (?, ?, ?, ?, ?)",
                             (server_id, seen_at, online, maximum, players))
-                    merged_history = con.total_changes - before
+                        if cur.rowcount:
+                            has_players = ((online or 0) > 0
+                                           or bool(players))
+                            gap = (db_format.ACTIVITY_PLAYER_GAP_SECONDS
+                                   if has_players
+                                   else db_format.ACTIVITY_EMPTY_GAP_SECONDS)
+                            near = con.execute(
+                                "SELECT 1 FROM server_history"
+                                " WHERE server_id=? AND seen_at > ?"
+                                " AND seen_at < ? AND seen_at <> ? LIMIT 1",
+                                (server_id, seen_at - gap,
+                                 seen_at + gap, seen_at)).fetchone()
+                            if near is not None:
+                                con.execute(
+                                    "DELETE FROM server_history"
+                                    " WHERE server_id=? AND seen_at=?",
+                                    (server_id, seen_at))
+                                rejected_history += 1
+                            else:
+                                changed_keys.append((server_id, seen_at))
+                            continue
+                        existing = con.execute(
+                            "SELECT players FROM server_history"
+                            " WHERE server_id=? AND seen_at=? LIMIT 1",
+                            (server_id, seen_at)).fetchone()
+                        if existing is not None:
+                            # Only a late roster can change an existing row.
+                            if existing[0] is None and players is not None:
+                                con.execute(
+                                    "UPDATE server_history SET players=?"
+                                    " WHERE server_id=? AND seen_at=?",
+                                    (players, server_id, seen_at))
+                                changed_keys.append((server_id, seen_at))
+                    merged_history = len(changed_keys)
                     before = con.total_changes
                     for (ip_port, seen_at), names in sorted(
                             player_groups.items()):
@@ -2010,32 +2031,52 @@ class Handler(BaseHTTPRequestHandler):
                                 " max_players, players)"
                                 " VALUES (?, ?, NULL, NULL, ?)",
                                 (server_id, seen_at, merged))
+                            changed_keys.append((server_id, seen_at))
                         elif merged != row[0]:
                             con.execute(
                                 "UPDATE server_history SET players=?"
                                 " WHERE server_id=? AND seen_at=?",
                                 (merged, server_id, seen_at))
+                            changed_keys.append((server_id, seen_at))
                     merged_players = con.total_changes - before
+                    if changed_keys:
+                        db_format.record_history_changes(con, changed_keys)
                     con.commit()
                     if history_values or player_groups:
                         writer = getattr(self.server, "zstd_writer", None)
                         if writer is not None:
                             writer.notify()
+                    history_epoch = db_format.history_epoch(con)
+                    current_seq = db_format.history_change_seq(con)
+                    history_floor = db_format.history_change_floor(con)
+                    reset = (client_epoch != history_epoch
+                             or history_since < history_floor
+                             or history_since > current_seq)
                     if download:
-                        con.row_factory = sqlite3.Row
-                        cur = con.execute(
-                            "SELECT h.rowid AS seq, i.ip_port, h.seen_at,"
-                            " h.players_online, h.max_players, h.players"
-                            " FROM server_history h"
-                            " JOIN server_ids i ON i.server_id=h.server_id"
-                            " WHERE h.rowid > ?"
-                            " ORDER BY h.rowid ASC LIMIT ?",
-                            (history_since, limit))
-                        history_out = [dict(r) for r in cur.fetchall()]
+                        if reset:
+                            history_out = []
+                            history_seq = current_seq
+                        else:
+                            con.row_factory = sqlite3.Row
+                            cur = con.execute(
+                                "SELECT c.seq AS seq, i.ip_port,"
+                                " h.seen_at, h.players_online,"
+                                " h.max_players, h.players"
+                                " FROM history_changes c"
+                                " JOIN server_history h"
+                                "   ON h.server_id=c.server_id"
+                                "  AND h.seen_at=c.seen_at"
+                                " JOIN server_ids i"
+                                "   ON i.server_id=c.server_id"
+                                " WHERE c.seq > ?"
+                                " ORDER BY c.seq ASC LIMIT ?",
+                                (history_since, limit))
+                            history_out = [dict(r) for r in cur.fetchall()]
+                            history_seq = max(
+                                [history_since] +
+                                [int(r.get("seq", 0) or 0)
+                                 for r in history_out])
                         players_out = []
-                        history_seq = max(
-                            [history_since] +
-                            [int(r.get("seq", 0) or 0) for r in history_out])
                         player_seq = player_since
                     else:
                         history_out = []
@@ -2048,6 +2089,9 @@ class Handler(BaseHTTPRequestHandler):
                 "history": history_out,
                 "players": players_out,
                 "history_seq": history_seq,
+                "history_floor": history_floor,
+                "history_epoch": history_epoch,
+                "reset": bool(reset),
                 "player_seq": player_seq,
                 "merged_history": merged_history,
                 "merged_players": merged_players,
@@ -2153,7 +2197,15 @@ def main(argv=None):
                     metavar="SECS",
                     help="record the online/total server count every SECS "
                          "seconds (0 disables; default: 3600)")
+    ap.add_argument("--history-change-retention", type=float, default=6.0,
+                    metavar="HOURS",
+                    help="keep the incremental history change log for HOURS; "
+                         "clients offline longer download a fresh snapshot "
+                         "(default: 6)")
     args = ap.parse_args(argv)
+    global _history_change_retention_seconds
+    _history_change_retention_seconds = max(
+        0.25, float(args.history_change_retention)) * 3600
 
     try:
         sys.stdout.reconfigure(line_buffering=True)

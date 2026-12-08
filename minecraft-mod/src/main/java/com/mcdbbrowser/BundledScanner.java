@@ -102,6 +102,7 @@ final class BundledScanner {
 					"last_history_seq", "last_player_seq")) {
 				json.addProperty(key, 0);
 			}
+			json.addProperty("last_history_epoch", "");
 		}
 		Files.createDirectories(DIRECTORY);
 		Path tmp = Files.createTempFile(DIRECTORY, "netdb.", ".tmp");

@@ -47,7 +47,7 @@ public final class ServerDatabase {
 	private static final Path CACHE_DIR = FabricLoader.getInstance().getGameDir().resolve("mcdbbrowser");
 	private static final Path DB_FILE = CACHE_DIR.resolve("servers.db");
 	// Client-side guard against a broken or hostile endpoint streaming
-	// forever / filling the disk. The live DB is ~550 MB decompressed;
+	// forever / filling the disk. The live DB is ~800 MB decompressed;
 	// 6 GiB leaves ample headroom for growth.
 	private static final long MAX_DOWNLOAD_BYTES = 6L * 1024 * 1024 * 1024;
 	private static final String COLUMNS = String.join(", ",
@@ -73,9 +73,10 @@ public final class ServerDatabase {
 	private static final Set<SchemaObject> EXPECTED_SCHEMA = Set.of(
 		new SchemaObject("table", "server_state", "server_state", "CREATE TABLE \"server_state\" (ip_port TEXT PRIMARY KEY, host TEXT DEFAULT '', port INTEGER DEFAULT 25565, motd TEXT DEFAULT '', players_online INTEGER DEFAULT 0, max_players INTEGER DEFAULT 0, version TEXT DEFAULT '', protocol INTEGER, cracked INTEGER DEFAULT 0, whitelist TEXT DEFAULT '', times_seen INTEGER DEFAULT 1, last_source TEXT DEFAULT '', seq INTEGER DEFAULT 0, players_now TEXT, players_ever TEXT, online INTEGER DEFAULT 1)"),
 		new SchemaObject("index", "sqlite_autoindex_server_state_1", "server_state", null),
-		new SchemaObject("table", "server_history", "server_history", "CREATE TABLE \"server_history\" ( server_id INTEGER NOT NULL, seen_at INTEGER NOT NULL, players_online INTEGER, max_players INTEGER, players TEXT, PRIMARY KEY (server_id, seen_at))"),
-		new SchemaObject("index", "sqlite_autoindex_server_history_1", "server_history", null),
+		new SchemaObject("table", "server_history", "server_history", "CREATE TABLE \"server_history\" ( server_id INTEGER NOT NULL, seen_at INTEGER NOT NULL, players_online INTEGER, max_players INTEGER, players TEXT, PRIMARY KEY (server_id, seen_at)) WITHOUT ROWID"),
 		new SchemaObject("table", "server_history_unsynced", "server_history_unsynced", "CREATE TABLE server_history_unsynced ( server_id INTEGER NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY (server_id, seen_at)) WITHOUT ROWID"),
+		new SchemaObject("table", "history_changes", "history_changes", "CREATE TABLE history_changes ( seq INTEGER PRIMARY KEY, server_id INTEGER NOT NULL, seen_at INTEGER NOT NULL, changed_at INTEGER NOT NULL, UNIQUE (server_id, seen_at))"),
+		new SchemaObject("index", "sqlite_autoindex_history_changes_1", "history_changes", null),
 		new SchemaObject("table", "server_ids", "server_ids", "CREATE TABLE server_ids ( server_id INTEGER PRIMARY KEY, ip_port TEXT NOT NULL UNIQUE)"),
 		new SchemaObject("index", "sqlite_autoindex_server_ids_1", "server_ids", null),
 		new SchemaObject("table", "server_first_seen", "server_first_seen", "CREATE TABLE server_first_seen ( server_id INTEGER PRIMARY KEY, first_seen INTEGER NOT NULL)"),

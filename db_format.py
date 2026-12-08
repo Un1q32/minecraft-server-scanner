@@ -32,18 +32,28 @@ server counts for the web viewer graph.
 Format 9 removes the per-row ``synced`` flag from ``server_history``.
 Pending uploads live in the small ``server_history_unsynced`` side table
 instead, so history rows do not carry a one-byte flag for every sighting.
-Format 8 databases are upgraded in place once, then vacuumed; older formats
-are rejected.
+
+Format 10 stores ``server_history`` ``WITHOUT ROWID``.  The table itself is
+clustered by ``(server_id, seen_at)``, so the duplicate primary-key index is
+gone and per-server history queries read sequential pages.  Incremental sync
+no longer uses a rowid cursor: a small ``history_changes`` log records the
+latest change sequence for recently inserted/updated sightings.  The log is
+pruned to a bounded window (six hours by default); a client whose cursor is
+older than the retained window must download a fresh snapshot instead.
+``history_epoch`` in ``db_meta`` invalidates old rowid cursors after the
+upgrade or a database rebuild.  Formats 8 and 9 are upgraded in place once,
+then vacuumed; older formats are rejected.
 """
 
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 import time
 import unicodedata
 
-CURRENT_FORMAT = 9
+CURRENT_FORMAT = 10
 BASE_FORMAT = 1
 STATE_TABLE = "server_state"
 SERVER_VIEW = "servers"
@@ -51,6 +61,13 @@ SERVER_IDS_TABLE = "server_ids"
 FIRST_SEEN_TABLE = "server_first_seen"
 ONLINE_HISTORY_TABLE = "server_online_history"
 HISTORY_UNSYNCED_TABLE = "server_history_unsynced"
+HISTORY_CHANGES_TABLE = "history_changes"
+DB_META_KEY_SEQ = "history_change_seq"
+DB_META_KEY_FLOOR = "history_change_floor"
+DB_META_KEY_EPOCH = "history_epoch"
+# Recent changes are enough for normal incremental sync.  Clients offline for
+# longer than this must take a fresh snapshot.
+HISTORY_CHANGE_RETENTION_SECONDS = 6 * 3600
 
 SERVER_IDS_SCHEMA = (
     "CREATE TABLE IF NOT EXISTS server_ids ("
@@ -117,14 +134,24 @@ SERVER_STATE_SCHEMA = (
 )
 
 HISTORY_TABLES = (
-    "CREATE TABLE IF NOT EXISTS server_history ("
+    "CREATE TABLE IF NOT EXISTS \"server_history\" ("
     " server_id INTEGER NOT NULL,"
     " seen_at INTEGER NOT NULL,"
     " players_online INTEGER,"
     " max_players INTEGER,"
     " players TEXT,"
     " PRIMARY KEY (server_id, seen_at)"
-    ")",
+    ") WITHOUT ROWID",
+)
+
+HISTORY_CHANGES_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS history_changes ("
+    " seq INTEGER PRIMARY KEY,"
+    " server_id INTEGER NOT NULL,"
+    " seen_at INTEGER NOT NULL,"
+    " changed_at INTEGER NOT NULL,"
+    " UNIQUE (server_id, seen_at)"
+    ")"
 )
 
 # Only pending local sightings live here.  On a shared server this table is
@@ -153,13 +180,126 @@ def init_history_schema(con: sqlite3.Connection):
     con.execute(SERVER_FIRST_SEEN_SCHEMA)
     con.execute(SERVER_ONLINE_HISTORY_SCHEMA)
     con.execute(HISTORY_UNSYNCED_SCHEMA)
+    con.execute("CREATE TABLE IF NOT EXISTS db_meta ("
+                " key TEXT PRIMARY KEY, value TEXT)")
     for statement in HISTORY_TABLES:
         con.execute(statement)
     if object_type(con, STATE_TABLE) == "table":
         con.execute("CREATE INDEX IF NOT EXISTS idx_server_state_version"
                     " ON server_state(version)")
+    con.execute(HISTORY_CHANGES_SCHEMA)
+    con.execute("DROP INDEX IF EXISTS idx_history_changes_changed_at")
     for statement in HISTORY_INDEXES:
         con.execute(statement)
+
+
+def history_epoch(con: sqlite3.Connection) -> str:
+    """Random token that invalidates cursors after a rebuild/upgrade."""
+    row = con.execute(
+        "SELECT value FROM db_meta WHERE key=?", (DB_META_KEY_EPOCH,)).fetchone()
+    return str(row[0]) if row and row[0] is not None else ""
+
+
+def ensure_history_epoch(con: sqlite3.Connection, value: str = "") -> str:
+    """Return the stored epoch, creating it on databases upgraded in place."""
+    current = history_epoch(con)
+    if current:
+        return current
+    epoch = str(value or "").strip() or secrets.token_hex(8)
+    con.execute(
+        "INSERT OR REPLACE INTO db_meta (key, value) VALUES (?, ?)",
+        (DB_META_KEY_EPOCH, epoch))
+    return epoch
+
+
+def history_change_seq(con: sqlite3.Connection) -> int:
+    """Current (last allocated) change-log sequence number."""
+    try:
+        row = con.execute(
+            "SELECT value FROM db_meta WHERE key=?",
+            (DB_META_KEY_SEQ,)).fetchone()
+        return max(0, int(row[0])) if row and row[0] is not None else 0
+    except Exception:
+        return 0
+
+
+def _allocate_history_seqs(con: sqlite3.Connection, count: int) -> tuple[int, int]:
+    """Reserve ``count`` contiguous change sequences, returning (first, last)."""
+    if count <= 0:
+        return 0, 0
+    row = con.execute(
+        "INSERT INTO db_meta (key, value) VALUES (?, ?)"
+        " ON CONFLICT(key) DO UPDATE SET"
+        " value=CAST(db_meta.value AS INTEGER) + ?"
+        " RETURNING CAST(value AS INTEGER)",
+        (DB_META_KEY_SEQ, str(count), count)).fetchone()
+    last = int(row[0]) if row else count
+    return last - count + 1, last
+
+
+def record_history_changes(con: sqlite3.Connection, keys, changed_at=None):
+    """Log that history rows were inserted or updated.
+
+    Only the latest change per ``(server_id, seen_at)`` is kept; replacing an
+    existing entry gives it a fresh sequence so other clients see the update.
+    """
+    keys = list(dict.fromkeys(
+        (int(server_id), int(seen_at))
+        for server_id, seen_at in keys
+        if server_id is not None and seen_at is not None))
+    if not keys:
+        return
+    first, _last = _allocate_history_seqs(con, len(keys))
+    stamp = int(time.time() if changed_at is None else changed_at)
+    con.executemany(
+        "INSERT OR REPLACE INTO history_changes"
+        " (seq, server_id, seen_at, changed_at) VALUES (?, ?, ?, ?)",
+        ((first + i, server_id, seen_at, stamp)
+         for i, (server_id, seen_at) in enumerate(keys)))
+
+
+def clean_history_changes(con: sqlite3.Connection):
+    """Drop change-log entries whose history row no longer exists."""
+    con.execute(
+        "DELETE FROM history_changes"
+        " WHERE NOT EXISTS (SELECT 1 FROM server_history h"
+        "  WHERE h.server_id=history_changes.server_id"
+        "    AND h.seen_at=history_changes.seen_at)")
+
+
+def prune_history_changes(con: sqlite3.Connection,
+                          max_age_seconds=HISTORY_CHANGE_RETENTION_SECONDS,
+                          now=None) -> int:
+    """Drop change-log entries older than the incremental catch-up window."""
+    cutoff = int((time.time() if now is None else float(now))
+                 - max_age_seconds)
+    row = con.execute(
+        "SELECT MAX(seq) FROM history_changes WHERE changed_at < ?",
+        (cutoff,)).fetchone()
+    deleted_max = int(row[0]) if row and row[0] is not None else 0
+    cur = con.execute(
+        "DELETE FROM history_changes WHERE changed_at < ?", (cutoff,))
+    removed = max(0, int(cur.rowcount or 0))
+    clean_history_changes(con)
+    if deleted_max:
+        # A client at this sequence has seen every change that is now gone;
+        # an older cursor must start from a fresh snapshot.
+        floor = max(history_change_floor(con), deleted_max)
+        con.execute(
+            "INSERT OR REPLACE INTO db_meta (key, value) VALUES (?, ?)",
+            (DB_META_KEY_FLOOR, str(floor)))
+    return removed
+
+
+def history_change_floor(con: sqlite3.Connection) -> int:
+    """Lowest cursor a client may resume from without missing a change."""
+    try:
+        row = con.execute(
+            "SELECT value FROM db_meta WHERE key=?",
+            (DB_META_KEY_FLOOR,)).fetchone()
+        return max(0, int(row[0])) if row and row[0] is not None else 0
+    except Exception:
+        return 0
 
 
 def vacuum_if_bloated(con: sqlite3.Connection):
@@ -426,16 +566,16 @@ def clean_unsynced_history(con):
 
 
 def _insert_history(con, ip_port, seen_at, players_online, max_players,
-                    names=(), synced=0, merge=False):
+                    names=(), synced=0, merge=False, log_changes=False):
     try:
         seen_at = int(float(seen_at))
     except (TypeError, ValueError):
-        return
+        return None
     if not ip_port or seen_at <= 0:
-        return
+        return None
     server_id = ensure_server_id(con, ip_port)
     if server_id is None:
-        return
+        return None
     players = encode_player_blob(names)
     if merge and players is not None:
         row = con.execute(
@@ -449,14 +589,20 @@ def _insert_history(con, ip_port, seen_at, players_online, max_players,
                 (players, server_id, seen_at))
             if players:
                 mark_history_unsynced(con, server_id, seen_at)
-            return
+            if log_changes:
+                record_history_changes(con, [(server_id, seen_at)])
+            return server_id, seen_at
     cur = con.execute(
         "INSERT OR IGNORE INTO server_history"
         " (server_id, seen_at, players_online, max_players, players)"
         " VALUES (?, ?, ?, ?, ?)",
         (server_id, seen_at, players_online, max_players, players))
-    if synced == 0 and cur.rowcount:
+    changed = bool(cur.rowcount)
+    if synced == 0 and changed:
         mark_history_unsynced(con, server_id, seen_at)
+    if log_changes and changed:
+        record_history_changes(con, [(server_id, seen_at)])
+    return (server_id, seen_at) if changed else None
 
 
 # Activity history retention and thinning.  Sighting rows power the
@@ -490,6 +636,7 @@ def prune_history(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SEC
     removed = max(0, int(cur.rowcount or 0))
     if removed:
         clean_unsynced_history(con)
+        clean_history_changes(con)
     return removed
 
 
@@ -511,9 +658,12 @@ def prune_activity(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SE
     removed_old = prune_history(con, max_age_seconds, now)
 
     con.execute("DROP TABLE IF EXISTS temp.history_prune_ids")
-    con.execute("CREATE TEMP TABLE history_prune_ids (rowid INTEGER PRIMARY KEY)")
+    con.execute(
+        "CREATE TEMP TABLE history_prune_ids ("
+        " server_id INTEGER NOT NULL, seen_at INTEGER NOT NULL,"
+        " PRIMARY KEY (server_id, seen_at)) WITHOUT ROWID")
     rows = con.execute(
-        "SELECT rowid, server_id, seen_at,"
+        "SELECT server_id, seen_at,"
         " CASE WHEN players IS NOT NULL AND length(players) > 0"
         "      THEN 1 ELSE 0 END"
         " FROM server_history ORDER BY server_id ASC, seen_at ASC")
@@ -533,19 +683,20 @@ def prune_activity(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SE
         nonlocal batch
         if batch:
             con.executemany(
-                "INSERT OR IGNORE INTO history_prune_ids(rowid) VALUES (?)",
-                ((rowid,) for rowid in batch))
+                "INSERT OR IGNORE INTO history_prune_ids(server_id, seen_at)"
+                " VALUES (?, ?)",
+                ((server_id, seen_at) for server_id, seen_at in batch))
             batch = []
 
-    for rowid, ip, seen_at, has_players in rows:
-        if ip != current_server:
+    for server_id, seen_at, has_players in rows:
+        if server_id != current_server:
             # Keep the newest point of the previous server even when it
             # falls inside the spacing window.
             if last_was_deleted and pending:
                 pending.pop()
             flush_pending()
             flush_batch()
-            current_server = ip
+            current_server = server_id
             last_kept = float(seen_at or 0)
             last_was_deleted = False
             continue
@@ -557,7 +708,7 @@ def prune_activity(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SE
             last_kept = float(seen_at or 0)
             last_was_deleted = False
         else:
-            pending.append(rowid)
+            pending.append((server_id, seen_at))
             last_was_deleted = True
 
     if last_was_deleted and pending:
@@ -567,13 +718,17 @@ def prune_activity(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SE
     rows.close()
 
     con.execute(
-        "DELETE FROM server_history WHERE rowid IN"
-        " (SELECT rowid FROM history_prune_ids)")
+        "DELETE FROM server_history WHERE EXISTS ("
+        " SELECT 1 FROM history_prune_ids p"
+        " WHERE p.server_id=server_history.server_id"
+        "   AND p.seen_at=server_history.seen_at)")
     thinned = int(con.execute(
         "SELECT COUNT(*) FROM history_prune_ids").fetchone()[0] or 0)
     con.execute("DROP TABLE IF EXISTS temp.history_prune_ids")
     if thinned:
         clean_unsynced_history(con)
+        clean_history_changes(con)
+    prune_history_changes(con)
     return {"removed_old": removed_old, "thinned": thinned}
 
 
@@ -632,7 +787,8 @@ def _dedupe_names(value, out):
         out.add(name)
 
 
-def deduplicate_ports(con, min_ports=DEDUPE_MIN_PORTS, mark_dirty=True):
+def deduplicate_ports(con, min_ports=DEDUPE_MIN_PORTS, mark_dirty=True,
+                      log_changes=False):
     """Merge a host that answers identically on many ports into one row.
 
     This is the same rule the Minecraft viewer applies: same host + same
@@ -770,7 +926,7 @@ def deduplicate_ports(con, min_ports=DEDUPE_MIN_PORTS, mark_dirty=True):
                 insert_range(con, representative["ip_port"], first, last,
                              online, maximum, now_names,
                              sorted(ever_names, key=str.lower)[:DEDUPE_PLAYER_CAP],
-                             synced=synced)
+                             synced=synced, log_changes=log_changes)
                 set_first_seen(con, representative["ip_port"], first,
                                replace=True)
                 inserted_history += 2 if abs(last - first) >= 1e-9 else 1
@@ -820,6 +976,8 @@ def deduplicate_ports(con, min_ports=DEDUPE_MIN_PORTS, mark_dirty=True):
                     f"DELETE FROM {table} WHERE ip_port IN ({marks})", chunk)
                 removed_state += max(0, cur.rowcount)
 
+        if removed_history:
+            clean_history_changes(con)
         return {"groups": len(work), "removed_state": removed_state,
                 "removed_history": removed_history,
                 "inserted_history": inserted_history}
@@ -828,14 +986,16 @@ def deduplicate_ports(con, min_ports=DEDUPE_MIN_PORTS, mark_dirty=True):
 
 
 def insert_history(con, ip_port, seen_at, players_online=None,
-                   max_players=None, names=(), synced=0, merge=False):
+                   max_players=None, names=(), synced=0, merge=False,
+                   log_changes=False):
     """Insert one sighting (and its player samples) with duplicate safety."""
     _insert_history(con, ip_port, seen_at, players_online, max_players, names,
-                    synced, merge=merge)
+                    synced, merge=merge, log_changes=log_changes)
 
 
 def insert_range(con, ip_port, first_seen, last_seen, players_online,
-                 max_players, now_names=(), ever_names=(), synced=0):
+                 max_players, now_names=(), ever_names=(), synced=0,
+                 log_changes=False):
     """Insert the two endpoints of an aggregated first/last-seen record.
 
     Used by sync: the current roster/count belongs to the last sighting,
@@ -854,12 +1014,12 @@ def insert_range(con, ip_port, first_seen, last_seen, players_online,
     if first_seen == last_seen:
         _insert_history(con, ip_port, first_seen, players_online,
                         max_players, list(ever_names) + list(now_names),
-                        synced)
+                        synced, log_changes=log_changes)
     else:
         _insert_history(con, ip_port, first_seen, None, None, ever_names,
-                        synced)
+                        synced, log_changes=log_changes)
         _insert_history(con, ip_port, last_seen, players_online,
-                        max_players, now_names, synced)
+                        max_players, now_names, synced, log_changes=log_changes)
     ensure_first_seen(con, ip_port, first_seen)
 
 
@@ -969,26 +1129,30 @@ def clean_spoofed_player_data(con: sqlite3.Connection):
             return
         if object_type(con, "server_history") == "table":
             cur = con.execute(
-                "SELECT rowid, players FROM server_history"
+                "SELECT server_id, seen_at, players FROM server_history"
                 " WHERE players IS NOT NULL")
             updates = []
+            changed_keys = []
             while True:
                 rows = cur.fetchmany(1000)
                 if not rows:
                     break
-                for rowid, blob in rows:
+                for server_id, seen_at, blob in rows:
                     cleaned = encode_player_blob(_blob_names(blob))
                     if cleaned != blob:
-                        updates.append((cleaned, rowid))
+                        updates.append((cleaned, server_id, seen_at))
+                        changed_keys.append((server_id, seen_at))
                 if len(updates) >= 1000:
                     con.executemany(
                         "UPDATE server_history SET players=?"
-                        " WHERE rowid=?", updates)
+                        " WHERE server_id=? AND seen_at=?", updates)
                     updates.clear()
             if updates:
                 con.executemany(
-                    "UPDATE server_history SET players=? WHERE rowid=?",
-                    updates)
+                    "UPDATE server_history SET players=?"
+                    " WHERE server_id=? AND seen_at=?", updates)
+            if changed_keys and object_type(con, HISTORY_CHANGES_TABLE) == "table":
+                record_history_changes(con, changed_keys)
         if object_type(con, STATE_TABLE) == "table":
             cur = con.execute(
                 "SELECT ip_port, players_now, players_ever FROM server_state")
@@ -1076,13 +1240,14 @@ def _has_schema_objects(con: sqlite3.Connection) -> bool:
 def _init_current(con: sqlite3.Connection):
     con.execute(SERVER_STATE_SCHEMA)
     init_history_schema(con)
+    ensure_history_epoch(con)
     ensure_view(con, recreate=True)
     con.execute(f"PRAGMA user_version={CURRENT_FORMAT}")
     con.commit()
 
 
-def _migrate_8_to_9(con: sqlite3.Connection):
-    """Move the per-row sync flag into the compact side table once."""
+def _migrate_to_10(con: sqlite3.Connection):
+    """Rebuild history WITHOUT ROWID and start a fresh change-log epoch."""
     if object_type(con, "server_history") != "table":
         raise UnsupportedFormatError(
             "database has no server_history table; recreate it")
@@ -1093,11 +1258,40 @@ def _migrate_8_to_9(con: sqlite3.Connection):
         con.execute(
             "INSERT OR IGNORE INTO server_history_unsynced(server_id, seen_at)"
             " SELECT server_id, seen_at FROM server_history WHERE synced=0")
-        con.execute("ALTER TABLE server_history DROP COLUMN synced")
+    if object_type(con, SERVER_VIEW) == "view":
+        con.execute("DROP VIEW servers")
+    con.execute("DROP INDEX IF EXISTS idx_server_history_players_time")
+    con.execute("DROP TABLE IF EXISTS server_history_new")
+    con.execute(
+        "CREATE TABLE server_history_new ("
+        " server_id INTEGER NOT NULL,"
+        " seen_at INTEGER NOT NULL,"
+        " players_online INTEGER,"
+        " max_players INTEGER,"
+        " players TEXT,"
+        " PRIMARY KEY (server_id, seen_at)"
+        ") WITHOUT ROWID")
+    con.execute(
+        "INSERT INTO server_history_new"
+        " (server_id, seen_at, players_online, max_players, players)"
+        " SELECT server_id, seen_at, players_online, max_players, players"
+        " FROM server_history")
+    con.execute("DROP TABLE server_history")
+    con.execute("ALTER TABLE server_history_new RENAME TO server_history")
+    con.execute("DROP TABLE IF EXISTS history_changes")
+    init_history_schema(con)
+    # A cursor from the old rowid space is meaningless after the rebuild.
+    con.execute(
+        "DELETE FROM db_meta WHERE key IN (?, ?)",
+        (DB_META_KEY_SEQ, DB_META_KEY_FLOOR))
+    con.execute(
+        "INSERT OR REPLACE INTO db_meta (key, value) VALUES (?, ?)",
+        (DB_META_KEY_EPOCH, secrets.token_hex(8)))
+    ensure_view(con, recreate=True)
     con.execute(f"PRAGMA user_version={CURRENT_FORMAT}")
     con.commit()
-    # ALTER TABLE frees pages but does not shrink the file; compact once so
-    # the format upgrade actually reclaims the removed column.
+    # Rebuilding the table frees pages but does not shrink the file; compact
+    # once so the format upgrade actually reclaims the old primary-key index.
     try:
         con.execute("VACUUM")
     except Exception:
@@ -1105,7 +1299,7 @@ def _migrate_8_to_9(con: sqlite3.Connection):
 
 
 def ensure_format(con: sqlite3.Connection) -> int:
-    """Require the current schema; empty databases and format 8 are upgraded."""
+    """Require the current schema; empty databases and formats 8/9 are upgraded."""
     version = detect_format(con)
     if version == 0:
         if _has_schema_objects(con):
@@ -1114,8 +1308,8 @@ def ensure_format(con: sqlite3.Connection) -> int:
                 "download a current snapshot")
         _init_current(con)
         version = CURRENT_FORMAT
-    elif version == 8:
-        _migrate_8_to_9(con)
+    elif version in (8, 9):
+        _migrate_to_10(con)
         version = CURRENT_FORMAT
     if version != CURRENT_FORMAT:
         raise UnsupportedFormatError(
@@ -1130,6 +1324,7 @@ def ensure_format(con: sqlite3.Connection) -> int:
         raise UnsupportedFormatError(
             f"database history is not format {CURRENT_FORMAT}; recreate it")
     init_history_schema(con)
+    ensure_history_epoch(con)
     ensure_view(con, recreate=True)
     con.execute(f"PRAGMA user_version={CURRENT_FORMAT}")
     con.commit()
