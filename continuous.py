@@ -19,11 +19,11 @@ Runs two round categories forever:
   ``DEFAULT_RESCAN_EVERY`` rounds (``--rescan-every``).  Each rescan round
   also samples a bounded batch of offline servers, biased toward those
   seen most recently, so hosts that were falsely marked offline return to
-  the online tiers first.  If no server is due, the round falls back to
-  the oldest /20 blocks around known servers (offline included), so block
-  coverage continues even when a high-resolution node keeps ``last_seen``
-  fresh.  ``slash16a``/``slash16b`` normal rounds also mark their covered
-  servers as rescanned.
+  the online tiers first.  If no online exact rescan is due, the round
+  falls back to the oldest /20 blocks around known servers (offline
+  included), so block coverage continues even when a high-resolution node
+  keeps ``last_seen`` fresh.  ``slash16a``/``slash16b`` normal rounds also
+  mark their covered servers as rescanned.
 
 After each normal round the strategy is scored like matscan:
 ``(new + 5*new_on_25565 + 0.1*revived) * 3600 / (seconds + 30)`` --
@@ -1851,6 +1851,20 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                         if added_offline:
                             note = f", {added_offline} offline candidate(s)"
                         print(f"  {tier['name']}: {added_online} due{note}")
+                block_ranges = []
+                block_ports = []
+                if not online_targets:
+                    block_ranges, block_ports = strat_slash20_rescan(
+                        before_rows, base_ports)
+                    if block_ranges:
+                        # Block coverage is the unique work when another node
+                        # keeps exact online rescans fresh.  Let it use this
+                        # round instead of the optional offline sample; the
+                        # sample runs again once blocks are cooling down.
+                        offline_targets = []
+                        print(f"  block fallback: {len(block_ranges)} /20 "
+                              f"block(s) due; deferring offline sample",
+                              flush=True)
                 print(f"  selected {len(online_targets)} online / "
                       f"{len(offline_targets)} offline target(s) in "
                       f"{time.time() - select_started:.1f}s", flush=True)
@@ -1999,10 +2013,8 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                                 f"{skipped_ports} port group(s)")
                         status.stop()
                 else:
-                    block_ranges, block_ports = strat_slash20_rescan(
-                        before_rows, base_ports)
                     if block_ranges:
-                        print(f"  no due rescan rows; checking up to "
+                        print(f"  no due online rescan rows; checking up to "
                               f"{len(block_ranges)} oldest /20 block(s)",
                               flush=True)
                         status.start(f"round {rounds} block rescan")
