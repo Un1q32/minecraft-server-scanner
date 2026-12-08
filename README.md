@@ -787,6 +787,15 @@ visible. Hover a point for its local time and exact numbers. A local
 scanner database has no samples until it is downloaded from a shared server
 that records them (for example with `mcscan.py --download-db`).
 
+The **Versions** tab is a pie chart of Minecraft versions among online
+servers. It strips server-software prefixes and snapshot/pre-release
+suffixes so Paper/Spigot/Purpur/Vanilla builds and snapshots of the same
+release share a slice. If a label has no parseable version, the stored
+protocol selects the release; protocols with no known release become
+`Protocol N`, and missing/invalid protocols become `Unknown`. Small groups
+collapse into `Other`. Hover a slice for its total and subversion breakdown
+(vanilla/Paper/Spigot/snapshot percentages).
+
 The page loads the database into `webui/static/core.wasm`, a small
 Emscripten/SQLite build, so filtering, sorting and formatting run in the
 browser. A 120k-row database opens in roughly 100-170 ms and sorts in roughly

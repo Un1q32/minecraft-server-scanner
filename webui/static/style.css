@@ -378,6 +378,11 @@ body.resizing * {
   pointer-events: none;
 }
 
+.versionTip {
+  max-width: min(340px, 90vw);
+  white-space: pre-line;
+}
+
 .dailyEmpty {
   padding: 24px 8px;
   text-align: center;

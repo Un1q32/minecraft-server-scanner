@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MC Server DB</title>
-  <link rel="stylesheet" href="style.css?v=15">
+  <link rel="stylesheet" href="style.css?v=16">
 </head>
 <body>
   <header class="toolbar">
@@ -15,6 +15,8 @@
               role="tab" aria-selected="false">New / day</button>
       <button id="onlineViewTab" class="viewTab" type="button"
               role="tab" aria-selected="false">Online / hour</button>
+      <button id="versionsViewTab" class="viewTab" type="button"
+              role="tab" aria-selected="false">Versions</button>
     </nav>
     <input id="search" type="text" spellcheck="false" autocomplete="off"
            placeholder="Search…  e.g. motd:anarchy players&gt;=10 seen&lt;7d -cracked:yes">
@@ -85,8 +87,22 @@
     </div>
   </main>
 
-  <script src="core.js?v=24"></script>
+  <main id="versionsView" class="dailyView" hidden>
+    <div class="dailyInner">
+      <div class="dailyHead">
+        <div id="versionsTitle" class="dailyTitle">MINECRAFT VERSION DISTRIBUTION</div>
+      </div>
+      <div class="dailyCanvasWrap">
+        <canvas id="versionChart" class="dailyChart"
+                aria-label="Minecraft version distribution"></canvas>
+        <div id="versionTip" class="dailyTip versionTip" hidden></div>
+        <div id="versionEmpty" class="dailyEmpty" hidden></div>
+      </div>
+    </div>
+  </main>
+
+  <script src="core.js?v=25"></script>
   <script src="fzstd.js?v=12"></script>
-  <script src="app.js?v=24"></script>
+  <script src="app.js?v=25"></script>
 </body>
 </html>

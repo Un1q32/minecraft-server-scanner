@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "24";
+const ASSET_VERSION = "25";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -88,6 +88,12 @@ const onlineChart = document.getElementById("onlineChart");
 const onlineTip = document.getElementById("onlineTip");
 const onlineEmpty = document.getElementById("onlineEmpty");
 const onlineTitle = document.getElementById("onlineTitle");
+const versionsView = document.getElementById("versionsView");
+const versionsViewTab = document.getElementById("versionsViewTab");
+const versionChart = document.getElementById("versionChart");
+const versionTip = document.getElementById("versionTip");
+const versionEmpty = document.getElementById("versionEmpty");
+const versionsTitle = document.getElementById("versionsTitle");
 const offlineToggle = showOfflineEl ? showOfflineEl.closest(".toggle") : null;
 
 const CHART_COLORS = [
@@ -121,6 +127,9 @@ let dailyRenderPending = false;
 let onlineData = null;
 let onlineGeom = null;
 let onlineRenderPending = false;
+let versionData = null;
+let versionGeom = null;
+let versionRenderPending = false;
 
 // ------------------------------------------------------------------ helpers
 
@@ -1670,9 +1679,406 @@ function loadOnline(prefix = "") {
             `${chartTime(points[0].t)} – ${chartTime(latest.t)}`);
 }
 
+// ------------------------------------------------------------- version pie
+
+const VERSION_COLORS = [
+  ...CHART_COLORS, "#c27ba0", "#9fc5e8",
+];
+const VERSION_MAX_SLICES = 10;
+
+function cleanVersionLabel(raw) {
+  return String(raw || "")
+    .replace(/§./g, " ")
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
+}
+
+function versionTokens(text) {
+  const tokens = [];
+  const re = /(^|[^\d.])((?:1\.\d+(?:\.\d+)?|\d{2}\.\d+(?:\.\d+)?))(?![\d.]|x\b)/g;
+  let match;
+  while ((match = re.exec(text)) !== null) {
+    tokens.push({
+      value: match[2],
+      index: match.index + match[1].length,
+    });
+  }
+  return tokens;
+}
+
+function normalizeVersionNumber(value) {
+  const parts = String(value).split(".").map(
+    (part) => String(parseInt(part, 10)),
+  );
+  while (parts.length > 2 && parts[parts.length - 1] === "0") {
+    parts.pop();
+  }
+  return parts.join(".");
+}
+
+function versionBase(raw) {
+  const text = cleanVersionLabel(raw);
+  const tokens = versionTokens(text);
+  if (!tokens.length) {
+    return "";
+  }
+  const marker = /\b(?:snapshots?|pre[-\s]?releases?|pre[-\s]?\d+|rc[-\s]?\d*)\b/i.exec(text);
+  let chosen;
+  if (marker) {
+    const before = tokens.filter((token) => token.index < marker.index);
+    chosen = (before.length
+      ? before[before.length - 1]
+      : tokens[tokens.length - 1]).value;
+  } else {
+    chosen = tokens[tokens.length - 1].value;
+  }
+  return normalizeVersionNumber(chosen);
+}
+
+function versionIsPlausible(base, protocol) {
+  if (!base) {
+    return false;
+  }
+  if (protocol >= 393) {
+    const parts = base.split(".").map(Number);
+    if (parts[0] === 1 && parts.length > 1 && parts[1] < 13) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isNamedSnapshot(raw) {
+  return /\b\d{2}w\d{2}[a-z0-9_~]*/i.test(raw);
+}
+
+function fitCanvasText(ctx, text, maxWidth) {
+  if (maxWidth <= 0) {
+    return "";
+  }
+  if (ctx.measureText(text).width <= maxWidth) {
+    return text;
+  }
+  let cut = text.length;
+  while (cut > 0 && ctx.measureText(`${text.slice(0, cut)}…`).width > maxWidth) {
+    cut -= 1;
+  }
+  return cut > 0 ? `${text.slice(0, cut)}…` : "";
+}
+
+function buildVersionDistribution(groups) {
+  const rows = [];
+  for (const group of groups || []) {
+    const raw = cleanVersionLabel(group.v) || "Unknown";
+    const protocol = Number(group.p) || 0;
+    const count = Number(group.n) || 0;
+    if (count <= 0) {
+      continue;
+    }
+    let base = versionBase(raw);
+    if (base && !versionIsPlausible(base, protocol)) {
+      base = "";
+    }
+    rows.push({
+      raw,
+      protocol,
+      count,
+      base,
+      namedSnapshot: !base && isNamedSnapshot(raw),
+    });
+  }
+
+  // A protocol with no parseable version string can still be named after
+  // the most common release seen for that protocol.
+  const protocolCounts = new Map();
+  for (const row of rows) {
+    if (!row.base) {
+      continue;
+    }
+    let counts = protocolCounts.get(row.protocol);
+    if (!counts) {
+      counts = new Map();
+      protocolCounts.set(row.protocol, counts);
+    }
+    counts.set(row.base, (counts.get(row.base) || 0) + row.count);
+  }
+  const protocolLabel = new Map();
+  for (const [protocol, counts] of protocolCounts) {
+    let best = "";
+    let bestCount = -1;
+    for (const [base, count] of counts) {
+      if (count > bestCount) {
+        best = base;
+        bestCount = count;
+      }
+    }
+    if (best) {
+      protocolLabel.set(protocol, best);
+    }
+  }
+
+  const byLabel = new Map();
+  for (const row of rows) {
+    let label;
+    if (row.base) {
+      label = row.base;
+    } else if (row.namedSnapshot) {
+      label = "Snapshots";
+    } else if (row.protocol > 1) {
+      label = protocolLabel.get(row.protocol) || `Protocol ${row.protocol}`;
+    } else {
+      label = "Unknown";
+    }
+    let category = byLabel.get(label);
+    if (!category) {
+      category = { label, count: 0, subs: new Map() };
+      byLabel.set(label, category);
+    }
+    category.count += row.count;
+    category.subs.set(row.raw, (category.subs.get(row.raw) || 0) + row.count);
+  }
+
+  let categories = Array.from(byLabel.values());
+  categories.sort((a, b) => b.count - a.count ||
+                           a.label.localeCompare(b.label));
+  for (const category of categories) {
+    category.subs = Array.from(category.subs.entries()).sort(
+      (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
+    );
+  }
+  if (categories.length > VERSION_MAX_SLICES) {
+    const kept = categories.slice(0, VERSION_MAX_SLICES - 1);
+    const other = { label: "Other", count: 0, subs: new Map() };
+    for (const category of categories.slice(VERSION_MAX_SLICES - 1)) {
+      other.count += category.count;
+      for (const [name, count] of category.subs) {
+        other.subs.set(name, (other.subs.get(name) || 0) + count);
+      }
+    }
+    other.subs = Array.from(other.subs.entries()).sort(
+      (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
+    );
+    kept.push(other);
+    categories = kept;
+  }
+  categories.forEach((category, index) => {
+    category.color = category.label === "Other"
+      ? "#9e9e9e"
+      : VERSION_COLORS[index % VERSION_COLORS.length];
+  });
+  const total = categories.reduce((sum, category) => sum + category.count, 0);
+  return { total, categories };
+}
+
+function drawVersionChart() {
+  const data = versionData;
+  const hover = versionGeom ? versionGeom.hover : -1;
+  if (!data || !data.total || !data.categories.length) {
+    versionGeom = null;
+    versionChart.hidden = true;
+    versionEmpty.hidden = false;
+    versionEmpty.textContent = "No version data recorded yet.";
+    return;
+  }
+  versionChart.hidden = false;
+  versionEmpty.hidden = true;
+
+  const narrow = (versionChart.clientWidth || 800) < 700;
+  const height = narrow ? 520 : 420;
+  const { ctx, w, h, text } = chartSetup(versionChart, height);
+  const categories = data.categories;
+  const total = data.total;
+  let cx;
+  let cy;
+  let radius;
+  let legendX;
+  let legendY;
+  let legendWidth;
+  const rowHeight = 20;
+  if (narrow) {
+    radius = Math.min(w * 0.30, 120);
+    cx = w / 2;
+    cy = radius + 20;
+    legendX = 12;
+    legendY = cy + radius + 24;
+    legendWidth = w - 24;
+  } else {
+    radius = Math.min(h * 0.38, w * 0.22);
+    cx = 24 + radius + 12;
+    cy = h / 2;
+    legendX = cx + radius + 28;
+    const legendHeight = categories.length * rowHeight;
+    legendY = Math.max(24, (h - legendHeight) / 2 + rowHeight / 2);
+    legendWidth = w - legendX - 12;
+  }
+
+  let start = -Math.PI / 2;
+  for (let i = 0; i < categories.length; i += 1) {
+    const category = categories[i];
+    const angle = (category.count / total) * Math.PI * 2;
+    const end = start + angle;
+    const mid = start + angle / 2;
+    const offset = i === hover ? 5 : 0;
+    const ox = Math.cos(mid) * offset;
+    const oy = Math.sin(mid) * offset;
+    ctx.globalAlpha = hover >= 0 && i !== hover ? 0.45 : 1;
+    ctx.beginPath();
+    ctx.moveTo(cx + ox, cy + oy);
+    ctx.arc(cx + ox, cy + oy, radius, start, end);
+    ctx.closePath();
+    ctx.fillStyle = category.color;
+    ctx.fill();
+    ctx.strokeStyle = "rgba(128,128,128,0.45)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    start = end;
+  }
+
+  ctx.font = "11px ui-monospace, monospace";
+  ctx.textBaseline = "middle";
+  for (let i = 0; i < categories.length; i += 1) {
+    const category = categories[i];
+    const y = legendY + i * rowHeight;
+    if (y > h - 8) {
+      break;
+    }
+    ctx.fillStyle = category.color;
+    ctx.fillRect(legendX, y - 5, 10, 10);
+    ctx.strokeStyle = "rgba(128,128,128,0.5)";
+    ctx.strokeRect(legendX, y - 5, 10, 10);
+    const percent = ((category.count / total) * 100).toFixed(1);
+    const label = `${category.label}  ${percent}%`;
+    ctx.fillStyle = text;
+    ctx.globalAlpha = 0.9;
+    ctx.textAlign = "left";
+    ctx.fillText(fitCanvasText(ctx, label, legendWidth - 18),
+                 legendX + 16, y);
+    ctx.globalAlpha = 1;
+  }
+
+  versionGeom = { cx, cy, radius, categories, total, hover };
+}
+
+function scheduleVersionRender() {
+  if (versionRenderPending) {
+    return;
+  }
+  versionRenderPending = true;
+  requestAnimationFrame(() => {
+    versionRenderPending = false;
+    if (currentView === "versions") {
+      drawVersionChart();
+    }
+  });
+}
+
+function versionIndexAt(clientX, clientY) {
+  if (!versionGeom) {
+    return -1;
+  }
+  const rect = versionChart.getBoundingClientRect();
+  const dx = clientX - rect.left - versionGeom.cx;
+  const dy = clientY - rect.top - versionGeom.cy;
+  if (Math.hypot(dx, dy) > versionGeom.radius + 6) {
+    return -1;
+  }
+  let angle = Math.atan2(dy, dx) + Math.PI / 2;
+  if (angle < 0) {
+    angle += Math.PI * 2;
+  }
+  let accumulated = 0;
+  for (let i = 0; i < versionGeom.categories.length; i += 1) {
+    const span = (versionGeom.categories[i].count / versionGeom.total) *
+                 Math.PI * 2;
+    if (angle < accumulated + span) {
+      return i;
+    }
+    accumulated += span;
+  }
+  return versionGeom.categories.length - 1;
+}
+
+function showVersionTip(index, clientX, clientY) {
+  if (!versionGeom || index < 0 || index >= versionGeom.categories.length) {
+    versionTip.hidden = true;
+    return;
+  }
+  const category = versionGeom.categories[index];
+  const percent = ((category.count / versionGeom.total) * 100).toFixed(1);
+  const lines = [
+    `${category.label} — ${percent}% (${category.count.toLocaleString()})`,
+  ];
+  if (category.subs.length > 1) {
+    lines.push("");
+    const shown = category.subs.slice(0, 6);
+    for (const [name, count] of shown) {
+      const subPercent = ((count / category.count) * 100).toFixed(1);
+      lines.push(`${name}: ${subPercent}% (${count.toLocaleString()})`);
+    }
+    if (category.subs.length > shown.length) {
+      lines.push(`+${category.subs.length - shown.length} more`);
+    }
+  } else if (category.subs.length === 1 &&
+             category.subs[0][0] !== category.label) {
+    lines.push("");
+    lines.push(`${category.subs[0][0]}: 100.0% ` +
+               `(${category.subs[0][1].toLocaleString()})`);
+  }
+  versionTip.textContent = lines.join("\n");
+  versionTip.hidden = false;
+  const rect = versionChart.parentElement.getBoundingClientRect();
+  const width = versionTip.offsetWidth || 220;
+  const height = versionTip.offsetHeight || 60;
+  const x = Math.max(4, Math.min(rect.width - width - 4,
+                                  clientX - rect.left + 12));
+  const y = Math.max(4, Math.min(rect.height - height - 4,
+                                  clientY - rect.top - height - 10));
+  versionTip.style.left = `${x}px`;
+  versionTip.style.top = `${y}px`;
+}
+
+function renderVersions() {
+  if (!versionData) {
+    return;
+  }
+  versionsTitle.textContent = "MINECRAFT VERSION DISTRIBUTION";
+  drawVersionChart();
+}
+
+function loadVersions(prefix = "") {
+  if (!mc) {
+    return;
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(mc.versionStats());
+  } catch (error) {
+    parsed = null;
+  }
+  const groups = parsed && Array.isArray(parsed.versions)
+    ? parsed.versions
+    : [];
+  versionData = buildVersionDistribution(groups);
+  versionTip.hidden = true;
+  if (versionGeom) {
+    versionGeom.hover = -1;
+  }
+  renderVersions();
+  if (!versionData.total) {
+    setStatus(`${prefix}No version data recorded.`);
+    return;
+  }
+  setStatus(`${prefix}${plural(versionData.total, "online server")} across ` +
+            `${plural(versionData.categories.length, "version group")}`);
+}
+
 function setView(view) {
   const target = view === "daily" ? "daily"
     : view === "online" ? "online"
+    : view === "versions" ? "versions"
     : "table";
   if (currentView === target) {
     return;
@@ -1682,12 +2088,15 @@ function setView(view) {
   tableView.hidden = graph;
   dailyView.hidden = target !== "daily";
   onlineView.hidden = target !== "online";
+  versionsView.hidden = target !== "versions";
   tableViewTab.classList.toggle("active", target === "table");
   dailyViewTab.classList.toggle("active", target === "daily");
   onlineViewTab.classList.toggle("active", target === "online");
+  versionsViewTab.classList.toggle("active", target === "versions");
   tableViewTab.setAttribute("aria-selected", String(target === "table"));
   dailyViewTab.setAttribute("aria-selected", String(target === "daily"));
   onlineViewTab.setAttribute("aria-selected", String(target === "online"));
+  versionsViewTab.setAttribute("aria-selected", String(target === "versions"));
   searchInput.hidden = graph;
   copyBtn.hidden = graph;
   if (offlineToggle) {
@@ -1695,6 +2104,10 @@ function setView(view) {
   }
   dailyTip.hidden = true;
   onlineTip.hidden = true;
+  versionTip.hidden = true;
+  if (versionGeom) {
+    versionGeom.hover = -1;
+  }
   if (target === "daily") {
     if (mc) {
       loadDaily();
@@ -1702,6 +2115,10 @@ function setView(view) {
   } else if (target === "online") {
     if (mc) {
       loadOnline();
+    }
+  } else if (target === "versions") {
+    if (mc) {
+      loadVersions();
     }
   } else {
     setStatus(`${rowCount} of ${totalCount} servers`);
@@ -1712,6 +2129,7 @@ function setView(view) {
 tableViewTab.addEventListener("click", () => setView("table"));
 dailyViewTab.addEventListener("click", () => setView("daily"));
 onlineViewTab.addEventListener("click", () => setView("online"));
+versionsViewTab.addEventListener("click", () => setView("versions"));
 
 dailyChart.addEventListener("mousemove", (event) => {
   if (!dailyGeom) {
@@ -1769,11 +2187,41 @@ onlineChart.addEventListener("mouseleave", () => {
   }
 });
 
+versionChart.addEventListener("mousemove", (event) => {
+  if (!versionGeom) {
+    return;
+  }
+  const index = versionIndexAt(event.clientX, event.clientY);
+  if (index === versionGeom.hover) {
+    if (index >= 0) {
+      showVersionTip(index, event.clientX, event.clientY);
+    }
+    return;
+  }
+  versionGeom.hover = index;
+  scheduleVersionRender();
+  if (index >= 0) {
+    showVersionTip(index, event.clientX, event.clientY);
+  } else {
+    versionTip.hidden = true;
+  }
+});
+
+versionChart.addEventListener("mouseleave", () => {
+  versionTip.hidden = true;
+  if (versionGeom && versionGeom.hover >= 0) {
+    versionGeom.hover = -1;
+    scheduleVersionRender();
+  }
+});
+
 new ResizeObserver(() => {
   if (currentView === "daily") {
     scheduleDailyRender();
   } else if (currentView === "online") {
     scheduleOnlineRender();
+  } else if (currentView === "versions") {
+    scheduleVersionRender();
   }
 }).observe(dailyView);
 
@@ -1782,6 +2230,12 @@ new ResizeObserver(() => {
     scheduleOnlineRender();
   }
 }).observe(onlineView);
+
+new ResizeObserver(() => {
+  if (currentView === "versions") {
+    scheduleVersionRender();
+  }
+}).observe(versionsView);
 
 // ------------------------------------------------------------------- table
 
@@ -2165,6 +2619,8 @@ async function refreshDatabase() {
       loadDaily("Reloaded: ");
     } else if (currentView === "online") {
       loadOnline("Reloaded: ");
+    } else if (currentView === "versions") {
+      loadVersions("Reloaded: ");
     }
   } catch (error) {
     setStatus(`Refresh failed: ${String(error)}`);
@@ -2242,6 +2698,7 @@ async function boot() {
       history: core.cwrap("mc_history", "string", ["string"]),
       dailyNew: core.cwrap("mc_daily_new", "string", []),
       onlineHistory: core.cwrap("mc_online_history", "string", []),
+      versionStats: core.cwrap("mc_version_stats", "string", []),
       ip: core.cwrap("mc_ip", "string", ["number"]),
     };
 
@@ -2257,6 +2714,8 @@ async function boot() {
       loadDaily();
     } else if (currentView === "online") {
       loadOnline();
+    } else if (currentView === "versions") {
+      loadVersions();
     }
     // Only focus the search box on devices with a real pointer. Programmatic
     // focus on a phone can raise the keyboard before the user asks for it.

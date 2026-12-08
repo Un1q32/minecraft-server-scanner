@@ -1259,6 +1259,38 @@ std::string online_history_text() {
     return out;
 }
 
+// Online server counts grouped by raw version string and protocol.  The
+// viewer merges software labels and snapshots into release categories.
+std::string version_stats_text() {
+    std::string out = "{\"versions\":[";
+    bool first = true;
+    if (g_db) {
+        sqlite3_stmt *stmt = nullptr;
+        const char *sql =
+            "SELECT substr(COALESCE(version, ''), 1, 200) AS v,"
+            " COALESCE(CAST(protocol AS INTEGER), 0) AS p,"
+            " COUNT(*) AS n"
+            " FROM servers WHERE COALESCE(online, 1) != 0"
+            " GROUP BY v, p ORDER BY n DESC";
+        if (sqlite3_prepare_v2(g_db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                if (!first) {
+                    out += ',';
+                }
+                first = false;
+                out += "{\"v\":\"" + json_escape(text_col(stmt, 0)) +
+                       "\",\"p\":" +
+                       std::to_string(sqlite3_column_int64(stmt, 1)) +
+                       ",\"n\":" +
+                       std::to_string(sqlite3_column_int64(stmt, 2)) + "}";
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+    out += "]}";
+    return out;
+}
+
 std::string detail_text(const Row &row) {
     std::string out;
     out.reserve(512);
@@ -1515,6 +1547,12 @@ const char *mc_daily_new(void) {
 EMSCRIPTEN_KEEPALIVE
 const char *mc_online_history(void) {
     g_scratch = online_history_text();
+    return g_scratch.c_str();
+}
+
+EMSCRIPTEN_KEEPALIVE
+const char *mc_version_stats(void) {
+    g_scratch = version_stats_text();
     return g_scratch.c_str();
 }
 
