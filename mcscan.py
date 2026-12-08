@@ -1188,7 +1188,7 @@ def main(argv=None):
              "round)")
     parser.add_argument(
         "--force-block-rescan", action="store_true",
-        help="--continuous: run the /20 block fallback every rescan round, "
+        help="--continuous: run up to 4096 /20 blocks every rescan round, "
              "even when exact server rescans are due")
     parser.add_argument(
         "--shard", metavar="I/N", default=None,

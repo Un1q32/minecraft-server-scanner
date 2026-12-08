@@ -19,11 +19,13 @@ Runs two round categories forever:
   ``DEFAULT_RESCAN_EVERY`` rounds (``--rescan-every``).  Each rescan round
   also samples a bounded batch of offline servers, biased toward those
   seen most recently, so hosts that were falsely marked offline return to
-  the online tiers first.  If no online exact rescan is due, the round
-  falls back to the oldest /20 blocks around known servers (offline
-  included), so block coverage continues even when a high-resolution node
-  keeps ``last_seen`` fresh.  ``slash16a``/``slash16b`` normal rounds also
-  mark their covered servers as rescanned.
+  the online tiers first.  If fewer than 5,000 online exact rescans are
+  due, the round also sweeps the oldest /20 blocks around known servers
+  (offline included); below 100 due it considers up to 4,096 blocks, and
+  with no online exact rescans due the sweep gets the whole round.  This
+  keeps block coverage going even when a high-resolution node keeps
+  ``last_seen`` fresh.  ``slash16a``/``slash16b`` normal rounds also mark
+  their covered servers as rescanned.
 
 After each normal round the strategy is scored like matscan:
 ``(new + 5*new_on_25565 + 0.1*revived) * 3600 / (seconds + 30)`` --
@@ -79,7 +81,10 @@ HIGH_RES_RESCAN_SPACING = 1800  # --high-res: 30 minutes between rescans
 HIGH_RES_PLAYER_SPACING = 300   # --high-res: 5 minutes for servers with players
 RESCAN_BLOCK_PREFIX = 20        # fallback sweep: /20 around known servers
 RESCAN_BLOCK_EVERY = 6 * 3600   # cooldown before a /20 block is eligible
-RESCAN_BLOCK_LIMIT = 512        # blocks considered per rescan round
+RESCAN_BLOCK_LIMIT = 512        # blocks considered per normal rescan round
+RESCAN_BLOCK_WIDE_LIMIT = 4096  # blocks when very few online rescans are due
+RESCAN_BLOCK_INLINE_MAX = 5000  # add block work below this many online due
+RESCAN_BLOCK_WIDE_BELOW = 100   # use the wide block limit below this
 RESCAN_BLOCK_CHUNK = 32         # blocks per time-boxed sweep
 RESCAN_PY_MAX = 100             # tiny port groups: ping directly, no masscan
 DEEP_PORT_LO = 1024
@@ -284,7 +289,18 @@ def _block_cidr(key, prefix_len):
     return str(ipaddress.IPv4Network((key << (32 - prefix_len), prefix_len)))
 
 
-def strat_slash20_rescan(rows, base_ports=None):
+def block_rescan_plan(online_due, forced=False):
+    """Whether to add a block sweep this round, and its block limit."""
+    due = max(0, int(online_due or 0))
+    want = bool(forced or due < RESCAN_BLOCK_INLINE_MAX)
+    if forced or due < RESCAN_BLOCK_WIDE_BELOW:
+        limit = RESCAN_BLOCK_WIDE_LIMIT
+    else:
+        limit = RESCAN_BLOCK_LIMIT
+    return want, limit
+
+
+def strat_slash20_rescan(rows, base_ports=None, limit=None):
     """Oldest /20 blocks around known servers, for the rescan fallback.
 
     A block is due once every known server in it has been covered by a
@@ -294,6 +310,8 @@ def strat_slash20_rescan(rows, base_ports=None):
     Offline servers are included; after the sweep the caller marks every
     known server in the scanned blocks, responding or not.
     """
+    if limit is None:
+        limit = RESCAN_BLOCK_LIMIT
     cutoff = _now() - RESCAN_BLOCK_EVERY
     blocks = {}
     for row in rows:
@@ -316,7 +334,7 @@ def strat_slash20_rescan(rows, base_ports=None):
            if newest < cutoff]
     due.sort(key=lambda item: (item[1], item[0]))
     return ([_block_cidr(key, RESCAN_BLOCK_PREFIX)
-             for key, _oldest in due[:RESCAN_BLOCK_LIMIT]],
+             for key, _oldest in due[:max(0, int(limit))]],
             _base_ports(base_ports))
 
 
@@ -1853,6 +1871,7 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                 select_started = time.time()
                 online_targets = []
                 offline_targets = []
+                online_due_servers = 0
                 seen_online = set()
                 seen_offline = set()
                 for tier in (HIGH_RES_RESCAN_TIERS if high_res
@@ -1863,6 +1882,7 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     except Exception as exc:
                         print(f"  {tier['name']} failed: {exc}")
                         continue
+                    online_due_servers += len(due_hosts)
                     expected_online.update(
                         host for host in due_hosts if host)
                     added_online = 0
@@ -1890,11 +1910,13 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                         if added_offline:
                             note = f", {added_offline} offline candidate(s)"
                         print(f"  {tier['name']}: {added_online} due{note}")
+                want_blocks, block_limit = block_rescan_plan(
+                    online_due_servers, forced=force_block_rescan)
                 block_ranges = []
                 block_ports = []
-                if force_block_rescan or not online_targets:
+                if want_blocks:
                     block_ranges, block_ports = strat_slash20_rescan(
-                        before_rows, base_ports)
+                        before_rows, base_ports, limit=block_limit)
                     if block_ranges and not online_targets:
                         # Block coverage is the unique work when another node
                         # keeps exact online rescans fresh.  Let it use this
@@ -1902,11 +1924,12 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                         # sample runs again once blocks are cooling down.
                         offline_targets = []
                         print(f"  block fallback: {len(block_ranges)} /20 "
-                              f"block(s) due; deferring offline sample",
-                              flush=True)
+                              f"block(s) due ({online_due_servers} online "
+                              f"due); deferring offline sample", flush=True)
                     elif block_ranges:
-                        print(f"  forced block fallback: "
-                              f"{len(block_ranges)} /20 block(s) due",
+                        print(f"  block fallback in addition: "
+                              f"{len(block_ranges)} /20 block(s) due "
+                              f"({online_due_servers} online due)",
                               flush=True)
                 print(f"  selected {len(online_targets)} online / "
                       f"{len(offline_targets)} offline target(s) in "
@@ -1935,7 +1958,7 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                               f"{older_quota} >3d) into this rescan",
                               flush=True)
                 targets = online_targets + offline_sample
-                if targets and force_block_rescan and block_ranges:
+                if targets and want_blocks and block_ranges:
                     block_deadline = min(
                         rescan_deadline,
                         time.monotonic() + max(30, scan_duration // 2))

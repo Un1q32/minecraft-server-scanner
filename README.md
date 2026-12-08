@@ -404,21 +404,23 @@ recent tier from 2 hours to 30 minutes, giving active servers a
 high-resolution sighting history.
 
 Each server also has a local `last_rescanned` value in the
-`server_rescan(ip_port, last_rescanned)` side table. If no online exact
-rescan is due—common when a high-resolution node keeps every `last_seen`
-fresh—the round falls back to the oldest `/20` blocks around known servers
-instead of spending the round on the optional offline-recovery sample.
-Offline servers are included, up to 512 blocks are considered per round, and
-each scanned chunk marks every known server in those blocks as rescanned,
-whether or not its handshake answered. A block is eligible again once every
-known server in it was last covered more than 6 hours ago; priority follows
-the oldest server in the block. This prevents small databases from
-immediately rescanning the same few blocks instead of running broader
-discovery strategies such as `slash0`. The offline-recovery sample resumes
-when no blocks are due. `slash16a` and `slash16b` normal rounds also mark
-every known server inside their `/16` ranges, so broad scans and the block
-fallback share the same coverage record. This keeps `/20` neighborhoods
-cycling even when exact server rescans are handled entirely by another node.
+`server_rescan(ip_port, last_rescanned)` side table. If fewer than 5,000
+online exact rescans are due, the round also runs the oldest `/20` blocks
+around known servers; below 100 due servers it considers up to 4,096 blocks
+instead of 512. If no online exact rescan is due—common when a
+high-resolution node keeps every `last_seen` fresh—the block fallback uses
+the full round instead of spending it on the optional offline-recovery
+sample. Offline servers are included, and each scanned chunk marks every
+known server in those blocks as rescanned, whether or not its handshake
+answered. A block is eligible again once every known server in it was last
+covered more than 6 hours ago; priority follows the oldest server in the
+block. This prevents small databases from immediately rescanning the same
+few blocks instead of running broader discovery strategies such as `slash0`.
+The offline-recovery sample resumes when no blocks are due. `slash16a` and
+`slash16b` normal rounds also mark every known server inside their `/16`
+ranges, so broad scans and the block fallback share the same coverage
+record. This keeps `/20` neighborhoods cycling even when exact server
+rescans are handled entirely by another node.
 
 Older-with-25565 hosts are diluted
 into their `/20` so a rescan doesn't burst at known addresses; the
@@ -503,10 +505,10 @@ tier to 30 minutes. The older tiers keep their normal cadence. It also
 re-pings only the exact known IPs instead of diluting port-25565 hosts into
 `/20` blocks. It does not register for automatic sharding, since
 rescan-only rounds do not use the discovery scan space; pass `--shard I/N`
-if you still want a fixed slice. `--force-block-rescan` overrides the
-empty-online-rescan gate: every rescan round gets up to half its time budget
-for the oldest `/20` blocks before exact rescans use the remainder. The
-deep-port strategies need masscan and root; without them the Python
+if you still want a fixed slice. `--force-block-rescan` forces up to 4,096
+`/20` blocks every rescan round, even when 5,000 or more exact rescans are
+due; blocks still use the six-hour coverage cooldown. The deep-port
+strategies need masscan and root; without them the Python
 backend skips rounds whose probe count exceeds its cap.
 
 #### Whitelist filler loop
