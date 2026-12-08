@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "30";
+const ASSET_VERSION = "31";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -2146,9 +2146,9 @@ function showVersionOtherPie(mainIndex) {
       !versionData.otherCategories.length) {
     return false;
   }
-  if (!versionOtherData) {
-    versionOtherData = limitVersionCategories(versionData.otherCategories);
-  }
+  // Rebuild from the first-level Other each time so clicking the main
+  // Other slice returns to the top of the drill-down.
+  versionOtherData = limitVersionCategories(versionData.otherCategories);
   if (versionGeom) {
     versionGeom.selected = mainIndex;
     versionGeom.hover = -1;
@@ -2413,11 +2413,23 @@ versionOtherChart.addEventListener("click", (event) => {
   }
   const index = versionIndexAt(
     versionOtherChart, versionOtherGeom, event.clientX, event.clientY);
-  if (index >= 0) {
-    openVersionDetails(versionOtherGeom, index);
-  } else {
+  if (index < 0) {
     closeVersionDetails();
+    return;
   }
+  const category = versionOtherGeom.categories[index];
+  if (category.label === "Other" && versionOtherData &&
+      versionOtherData.otherCategories &&
+      versionOtherData.otherCategories.length) {
+    versionOtherData = limitVersionCategories(
+      versionOtherData.otherCategories);
+    versionOtherGeom = null;
+    versionDetails.hidden = true;
+    versionTip.hidden = true;
+    scheduleVersionRender();
+    return;
+  }
+  openVersionDetails(versionOtherGeom, index);
 });
 
 versionDetailsClose.addEventListener("click", (event) => {

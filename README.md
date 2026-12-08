@@ -795,7 +795,9 @@ protocol selects the release; protocols with no known release become
 `Protocol N`, and missing/invalid protocols become `Unknown`. Small groups
 collapse into `Other`. Clicking `Other` opens a second pie to the right
 showing only those remaining version groups, with its own top 14 groups
-plus `Other`. Hover any slice for its total and the top subversion breakdown
+plus `Other`. Clicking `Other` in that second pie replaces it with that
+level's remaining groups again; clicking the main pie's `Other` resets the
+drill-down. Hover any slice for its total and the top subversion breakdown
 (vanilla/Paper/Spigot/snapshot percentages); click a slice to open a
 scrollable panel below the charts with every subversion and its share.
 
