@@ -769,8 +769,7 @@ def _sudo_retryable():
 def run_round(ranges, ports, *, rate, wait, scan_duration, stop_event,
               backend="auto", on_hit=None, allow_sudo=True, log=None,
               shard=None, seed=None, offline_counts=None,
-              failed_targets=None, persist=True, seen_open=None,
-              sweep_info=None):
+              failed_targets=None, persist=True):
     """Run one time-boxed sweep. Returns (result dicts, ran).
 
     ``ran`` is false when the backend skipped the sweep (for example the
@@ -779,10 +778,6 @@ def run_round(ranges, ports, *, rate, wait, scan_duration, stop_event,
     Uses masscan when available (explicit ranges/ports), else the Python
     handshake pool for rounds small enough to finish. ``log`` routes
     messages through the live status bar when one is active.
-
-    ``seen_open`` (a set) receives every ip:port masscan reported open, and
-    ``sweep_info`` receives ``complete`` so a caller with exact known
-    targets can tell which ones really had no open port.
     """
     _log = log or print
     use_masscan = (backend in ("auto", "masscan")
@@ -854,8 +849,6 @@ def run_round(ranges, ports, *, rate, wait, scan_duration, stop_event,
                 failures.append(ip_port)
 
         def on_open(ip_port):
-            if seen_open is not None:
-                seen_open.add(ip_port)
             if (scanner.shutdown_requested() or stop_event.is_set()
                     or time.monotonic() > sweep_deadline):
                 # Do not let a burst of late masscan hits grow a handshake
@@ -866,13 +859,10 @@ def run_round(ranges, ports, *, rate, wait, scan_duration, stop_event,
                 futures.add(future)
 
         def sweep(use_sudo):
-            _found, note = scanner.run_masscan_streaming(
+            scanner.run_masscan_streaming(
                 ranges, ports, rate=rate, wait=wait, on_open=on_open,
                 timeout=scan_duration, use_sudo=use_sudo,
                 stop_event=stop_event, shard=shard, seed=seed)
-            if sweep_info is not None:
-                sweep_info["complete"] = "[partial: timed out" not in (
-                    note or "")
 
         try:
             try:
@@ -2162,8 +2152,7 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
     cracked_attempted = {}
 
     def do_round(ranges, ports, duration=None, on_hit=None, log=None,
-                 backend=None, offline_counts=None, failed_targets=None,
-                 seen_open=None, sweep_info=None):
+                 backend=None, offline_counts=None, failed_targets=None):
         """run_round with daemon-grade error handling.
 
         Returns (results, fatal, ran). A fatal error (masscan explicitly
@@ -2187,8 +2176,7 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     stop_event=stop_event, backend=current,
                     on_hit=on_hit, log=_log, shard=shard_state["value"],
                     offline_counts=offline_counts,
-                    failed_targets=failed_targets,
-                    seen_open=seen_open, sweep_info=sweep_info)
+                    failed_targets=failed_targets)
                 return results, False, ran
             except (PermissionError, FileNotFoundError) as exc:
                 if current == "masscan":
@@ -2473,9 +2461,6 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                         return 1
                     block_ranges = []
                 if targets:
-                    exact_online = {f"{spec}:{port}"
-                                    for spec, port in online_targets
-                                    if "/" not in spec}
                     # Keep per-target ports: group by port for the sweep.
                     by_port = {}
                     for spec, port in targets:
@@ -2565,48 +2550,14 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                             # port, but never go past the shared deadline.
                             duration = min(
                                 max(30, scan_duration // 2), remaining)
-                            sweep_seen = set()
-                            sweep_info = {}
                             batch, fatal, _ran = do_round(
                                 specs, [port], duration=duration,
                                 on_hit=on_hit, log=status.note,
                                 backend=None,
                                 offline_counts=offline_counts,
-                                failed_targets=failed_targets,
-                                seen_open=sweep_seen,
-                                sweep_info=sweep_info)
+                                failed_targets=failed_targets)
                             results.extend(batch)
                             processed_ports += 1
-                            if (_ran and not stop_event.is_set()
-                                    and sweep_info.get("complete")
-                                    and rate * duration >= len(specs) * 2):
-                                # masscan had enough budget to probe every
-                                # exact target. Anything it did not report as
-                                # open is a closed/offline known server; move
-                                # it to the offline recovery bucket instead
-                                # of leaving it due forever.
-                                expected = {f"{spec}:{port}" for spec in specs
-                                            if "/" not in spec}
-                                missing = (expected & exact_online) - sweep_seen
-                                missing = {
-                                    ip for ip in missing
-                                    if not scanner._target_is_excluded(ip)}
-                                if missing:
-                                    try:
-                                        marked = scanner.record_server_failures(
-                                            missing)
-                                        if marked:
-                                            offline_counts.append(marked)
-                                            expected_online.difference_update(
-                                                missing)
-                                            status.note(
-                                                f"  marked {marked} exact "
-                                                f"target(s) offline after "
-                                                f"port {port} sweep")
-                                    except Exception as exc:
-                                        status.note(
-                                            f"  could not mark missing "
-                                            f"targets offline: {exc}")
                             if fatal:
                                 direct_stop.set()
                                 if direct_thread is not None:

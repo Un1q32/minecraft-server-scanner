@@ -473,10 +473,7 @@ of the oldest candidates using one quarter of `MC_STATUS_WORKERS` and
 twice `MC_STATUS_TIMEOUT`, which is slower but much less likely to produce
 false offline rows. Offline-recovery candidates that fail are not queued
 again; they are already offline. A server that still fails verification is
-marked offline; one that answers is refreshed normally. Exact rescan sweeps
-also use masscan's SYN results directly: when the sweep had enough probe
-budget to cover every known online target, targets with no open port are
-moved to the offline bucket instead of staying due forever.
+marked offline; one that answers is refreshed normally.
 
 Every scan is time-boxed by `--scan-duration` (default 300s), so `slash0`
 sweeps a random slice of the internet rather than all four billion
