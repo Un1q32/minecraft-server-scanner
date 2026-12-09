@@ -564,7 +564,7 @@ class LiveStatus:
     the bar.
     """
 
-    def __init__(self, stream=None):
+    def __init__(self, stream=None, show_counts=True):
         self.stream = stream or sys.stdout
         try:
             self.tty = bool(self.stream.isatty())
@@ -572,6 +572,7 @@ class LiveStatus:
             self.tty = False
         self.active = False
         self.label = ""
+        self.show_counts = bool(show_counts)
         self.stats = {"new": 0, "updated": 0, "revived": 0, "total": 0}
         self.started = 0.0
         self._lock = threading.Lock()
@@ -584,9 +585,14 @@ class LiveStatus:
     def _line(self):
         s = self.stats
         elapsed = max(0.0, time.time() - self.started)
+        clock = f"{int(elapsed) // 60:02d}:{int(elapsed) % 60:02d}"
+        if not self.show_counts:
+            # RAMDB nodes have no local DB to classify against; new/updated/
+            # revived are derived by the server at sync time.
+            return f"[{self.label}] {s['total']} hit(s) | {clock}"
         return (f"[{self.label}] new {s['new']} | updated {s['updated']}"
                 f" | revived {s['revived']} | {s['total']} hit(s) | "
-                f"{int(elapsed) // 60:02d}:{int(elapsed) % 60:02d}")
+                f"{clock}")
 
     def _draw_locked(self):
         line = self._line()
@@ -1824,7 +1830,7 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                   f"{' (' + backlog + ')' if backlog else ''}", flush=True)
             print(f"  claim budget: ~{claim_probes:,} probes "
                   f"({scan_duration}s at {rate}pps)", flush=True)
-            status = LiveStatus()
+            status = LiveStatus(show_counts=not ramdb)
             status.start(f"shared queue batch ({len(items)} item(s))")
             batch_counts = {"new": 0, "new_def": 0,
                             "updated": 0, "revived": 0}
