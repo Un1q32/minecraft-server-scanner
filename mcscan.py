@@ -26,6 +26,8 @@ separated -- e.g. "1.0.0.0/8, AS13335, mc.example.com".
   mcscan.py --prune-activity        drop >4-day sightings, thin dense points,
                                     then VACUUM to reclaim space
   mcscan.py --continuous            shared work-queue continuous scan
+  mcscan.py --continuous --ramdb    same, but keep findings in memory and
+                                    upload them each sync (no local DB writes)
   mcscan.py --local-continuous      standalone local continuous scan
   mcscan.py --whitelist-loop        slow forever whitelist filler for online
                                     DB servers with no whitelist verdict
@@ -1010,6 +1012,11 @@ def cmd_continuous(args):
         cracked_batch = max(0, int(cracked_batch))
     cracked_recheck = (not getattr(args, "no_cracked_recheck", False)
                        and cracked_batch > 0)
+    ramdb = bool(getattr(args, "ramdb", False))
+    if ramdb and local_mode:
+        print("error: --ramdb only applies to --continuous (shared queue "
+              "mode); --local-continuous/--high-res need a local database")
+        return 2
     if not local_mode:
         return continuous.run_shared_queue(
             rate=args.rate,
@@ -1023,6 +1030,7 @@ def cmd_continuous(args):
             node_id=getattr(args, "node_id", None),
             cracked_recheck=cracked_recheck,
             cracked_recheck_batch=cracked_batch,
+            ramdb=ramdb,
         )
     return continuous.run_continuous(
         rate=args.rate,
@@ -1197,6 +1205,11 @@ def main(argv=None):
         help="--continuous: stable node id for shared work claims; default "
              "is stored in continuous_node_id next to --state-file")
     parser.add_argument(
+        "--ramdb", action="store_true",
+        help="--continuous: buffer findings in memory and upload them to the "
+             "shared database on each sync instead of writing to a local "
+             "database (lower disk/SQLite overhead on slow systems)")
+    parser.add_argument(
         "--rounds", type=int, default=None, metavar="N",
         help="--continuous: stop after N rounds; --whitelist-loop: stop "
              "after N probes (testing)")
@@ -1238,21 +1251,26 @@ def main(argv=None):
         print("error: --whitelist-loop cannot be combined with "
               "--continuous/--local-continuous/--high-res", flush=True)
         return 2
+    if args.ramdb and not args.continuous:
+        print("error: --ramdb requires --continuous (shared queue mode)",
+              flush=True)
+        return 2
     install_signal_handlers()
-    try:
-        scanner.init_server_db()
-    except db_format.UnsupportedFormatError as exc:
-        if not (args.download_db or args.init_db is not None
-                or args.import_prism is not None):
-            print(f"error: {exc}", flush=True)
-            return 2
-        print(f"warning: {exc}; use --download-db to replace it", flush=True)
-    except Exception as exc:
-        print(f"warning: DB init failed: {exc}")
-    try:
-        scanner.init_notes_db()
-    except Exception as exc:
-        print(f"warning: notes DB init failed: {exc}")
+    if not args.ramdb:
+        try:
+            scanner.init_server_db()
+        except db_format.UnsupportedFormatError as exc:
+            if not (args.download_db or args.init_db is not None
+                    or args.import_prism is not None):
+                print(f"error: {exc}", flush=True)
+                return 2
+            print(f"warning: {exc}; use --download-db to replace it", flush=True)
+        except Exception as exc:
+            print(f"warning: DB init failed: {exc}")
+        try:
+            scanner.init_notes_db()
+        except Exception as exc:
+            print(f"warning: notes DB init failed: {exc}")
     rc = 0
     try:
         if args.init_db is not None:

@@ -1909,6 +1909,22 @@ def netdb_work_release(url, token, node, ids, timeout=None):
                           timeout=timeout)
 
 
+def netdb_ram_upload(url, token, node, findings, failures=None, timeout=None):
+    """Upload in-memory findings; the server derives new/updated/revived.
+
+    ``failures`` are known servers whose status handshake failed; the server
+    marks them offline without creating rows for arbitrary addresses.
+    """
+    payload = {"node": node, "findings": list(findings),
+               "format": db_format.CURRENT_FORMAT}
+    if failures:
+        payload["failures"] = list(failures)
+    return _netdb_request((url or "").strip().rstrip("/") + "/api/ram/upload",
+                          token, method="POST",
+                          payload=payload,
+                          timeout=timeout)
+
+
 def netdb_collect_dirty():
     """Rows needing upload (needs_sync=1). Returns (rows, watermark).
 
@@ -9241,6 +9257,7 @@ def fetch_server_favicon_bytes(entry):  # returns raw PNG bytes or None
 # GUI-friendly scan with streaming callbacks
 def scan_servers_gui(servers, on_start=None, on_result=None, on_progress=None, login_probe=False,
                      stop_event=None, record_failures=False,
+                     record_results=True, user_log=True,
                      workers=None, offline_counts=None, failed_targets=None,
                      timeout=None):
     filtered = [s for s in servers if not is_ignored(s)]
@@ -9287,10 +9304,11 @@ def scan_servers_gui(servers, on_start=None, on_result=None, on_progress=None, l
                 r = fut.result()
                 done += 1
                 fetched.append(r)
-                if r is None and record_failures:
+                if r is None and (record_failures
+                                  or failed_targets is not None):
                     failed.append(futures[fut])
             completed = [r for r in fetched if r]
-            if completed:
+            if completed and record_results:
                 try:
                     record_server_results(completed, source="scan")
                 except Exception:
@@ -9316,7 +9334,8 @@ def scan_servers_gui(servers, on_start=None, on_result=None, on_progress=None, l
                         r['max_players'], r['version'])
                     if r['players'] > 0:
                         online_lines.append(line)
-                    USER_LOG_MANAGER.update_from_result(r)
+                    if user_log:
+                        USER_LOG_MANAGER.update_from_result(r)
                     if on_result:
                         try: on_result(r, line)
                         except Exception: pass
@@ -9329,7 +9348,8 @@ def scan_servers_gui(servers, on_start=None, on_result=None, on_progress=None, l
         stopped = True
         raise
     finally:
-        USER_LOG_MANAGER.flush()
+        if user_log:
+            USER_LOG_MANAGER.flush()
         if stopped:
             for f in futures:
                 try: f.cancel()

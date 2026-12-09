@@ -309,6 +309,7 @@ creation, create it with CPython first.
     python mcscan.py --scan 1.0.0.0/8 AS13335  # scan, print hits live, then sync
     python mcscan.py --export out.csv        # dump the full local DB as CSV
     python mcscan.py --continuous            # shared work queue (needs netdb.json)
+    python mcscan.py --continuous --ramdb    # shared queue, in-memory findings only
     python mcscan.py --local-continuous      # standalone self-tuning forever scan
     python mcscan.py --whitelist-loop        # slowly fill blank whitelist rows
     python mcscan.py --high-res              # local rescan-focused, 5-minute player tier
@@ -590,10 +591,11 @@ continuous mode:
 score = (new + 5×new_on_25565 + 0.1×revived) × 3600 / (elapsed + 30)
 ```
 
-Clients report those counts when completing discovery work. The server keeps
-the latest score per strategy in `db_meta` (`work_score:*`), tries unknown
-strategies first, picks the best score most of the time, and mixes in a
-random strategy about 10% of the time.
+Clients report those counts when completing discovery work; `--ramdb`
+clients instead upload their findings and let the server derive the same
+counts from the merge. The server keeps the latest score per strategy in
+`db_meta` (`work_score:*`), tries unknown strategies first, picks the best
+score most of the time, and mixes in a random strategy about 10% of the time.
 
 The ports used for server-generated discovery and block sweeps come from
 `dbserver.py --work-ports` (default `25565`).
@@ -602,6 +604,15 @@ The shared queue is in memory on dbserver. Restarting dbserver drops pending
 work; nodes regenerate it on their next claim. Use `--node-id ID` to keep a
 stable identity per machine (the default is `continuous_node_id` next to
 `--state-file`).
+
+On low-end nodes, `--ramdb` keeps findings in memory and uploads them to the
+DB server on each `--sync-every` interval instead of writing them to a local
+`servers.db`. The buffer is cleared after a successful upload. The server
+derives new/updated/revived counts from the upload, updates discovery
+strategy scores, and no large local database is needed. Failed rescans of
+known servers are uploaded too, so the server can mark them offline.
+`--ramdb` applies only to `--continuous`; `--local-continuous` and
+`--high-res` still need the local database for scheduling.
 
 If the DB server is unreachable, queue-mode nodes pause instead of silently
 falling back to local scheduling, which would duplicate work.
@@ -1034,7 +1045,8 @@ endpoints, so older clients keep working; newer clients fill in the full
 per-sighting history.
 
 Sync clients send `"format": 10` in `/api/sync` and `/api/history/sync`.
-A missing or older field is rejected with HTTP 409 and a message telling
+`--ramdb` uploads use `/api/ram/upload` and send the same field. A missing or
+older field is rejected with HTTP 409 and a message telling
 the client to update the scanner and run `mcscan.py --download-db`; old
 clients can no longer push history or download rows. Old clients that
 upload separate player events have them folded into the roster blob on the

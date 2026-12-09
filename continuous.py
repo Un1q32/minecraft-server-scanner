@@ -655,6 +655,8 @@ class LiveStatus:
                 self.stats["new"] += 1
             elif kind == "revived":
                 self.stats["revived"] += 1
+            elif kind == "response":
+                pass
             else:
                 self.stats["updated"] += 1
             self.stats["total"] += 1
@@ -761,7 +763,7 @@ def _sudo_retryable():
 def run_round(ranges, ports, *, rate, wait, scan_duration, stop_event,
               backend="auto", on_hit=None, allow_sudo=True, log=None,
               shard=None, seed=None, offline_counts=None,
-              failed_targets=None):
+              failed_targets=None, persist=True):
     """Run one time-boxed sweep. Returns (result dicts, ran).
 
     ``ran`` is false when the backend skipped the sweep (for example the
@@ -819,7 +821,7 @@ def run_round(ranges, ports, *, rate, wait, scan_duration, stop_event,
             if scanner.shutdown_requested():
                 return
             try:
-                result = scanner.ping_server(ip_port)
+                result = scanner.ping_server(ip_port, persist=persist)
             except Exception:
                 result = None
             if result is None and not scanner.shutdown_requested():
@@ -830,7 +832,8 @@ def run_round(ranges, ports, *, rate, wait, scan_duration, stop_event,
                     return
                 try:
                     result = scanner.ping_server(
-                        ip_port, timeout=scanner.STATUS_TIMEOUT * 2)
+                        ip_port, timeout=scanner.STATUS_TIMEOUT * 2,
+                        persist=persist)
                 except Exception:
                     result = None
             if result:
@@ -903,7 +906,7 @@ def run_round(ranges, ports, *, rate, wait, scan_duration, stop_event,
             if failures:
                 if failed_targets is not None:
                     failed_targets.extend(failures)
-                else:
+                elif persist:
                     try:
                         marked = scanner.record_server_failures(failures)
                         if marked and offline_counts is not None:
@@ -954,7 +957,9 @@ def run_round(ranges, ports, *, rate, wait, scan_duration, stop_event,
     try:
         scanner.scan_servers_gui(targets, on_result=on_result,
                                  stop_event=_RoundDeadline(),
-                                 record_failures=True,
+                                 record_results=persist,
+                                 record_failures=persist,
+                                 user_log=persist,
                                  offline_counts=offline_counts,
                                  failed_targets=failed_targets)
     except scanner.ScanStopped:
@@ -1591,7 +1596,8 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                      state_path="strategies.json", backend="auto",
                      stop_event=None, max_rounds=None, node_id=None,
                      cracked_recheck=True,
-                     cracked_recheck_batch=DEFAULT_CRACKED_RECHECK_BATCH):
+                     cracked_recheck_batch=DEFAULT_CRACKED_RECHECK_BATCH,
+                     ramdb=False):
     """Continuous mode using dbserver-generated shared work items."""
     try:
         cfg = scanner.netdb_load_config()
@@ -1604,7 +1610,12 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
               "use --local-continuous for standalone mode", flush=True)
         return 2
     try:
-        node = load_node_id(state_path, node_id)
+        if ramdb and not node_id:
+            host = re.sub(r"[^A-Za-z0-9._-]+", "-",
+                          socket.gethostname()).strip("-")[:32] or "scanner"
+            node = f"ram-{host}-{secrets.token_hex(6)}"
+        else:
+            node = load_node_id(state_path, node_id)
     except Exception as exc:
         print(f"error: {exc}")
         return 2
@@ -1626,7 +1637,111 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
     empty_waits = 0
     last_wait_log = 0.0
     print(f"shared work queue: node={node} scan_duration={scan_duration}s "
-          f"rate={rate}pps wait={wait}s backend={backend}", flush=True)
+          f"rate={rate}pps wait={wait}s backend={backend}"
+          f"{' ramdb' if ramdb else ''}", flush=True)
+    ram_findings = {}
+    ram_failures = set()
+
+    def store_ram(results, strategy, kind, elapsed):
+        if not ramdb or not results:
+            return
+        now = time.time()
+        for result in results:
+            if not isinstance(result, dict):
+                continue
+            ip_port = str(result.get("ip") or "").strip()
+            if not ip_port:
+                continue
+            ram_failures.discard(ip_port)
+            names = scanner._sample_names(result.get("players_sample"))
+            row = {
+                "ip_port": ip_port,
+                "motd": result.get("motd", ""),
+                "players_online": result.get("players", 0),
+                "max_players": result.get("max_players", 0),
+                "version": result.get("version", ""),
+                "protocol": result.get("protocol"),
+                "players_now": names,
+                "players_ever": names,
+                "online": 1,
+                "first_seen": now,
+                "last_seen": now,
+                "times_seen": 1,
+                "last_source": "scan",
+                "cracked": result.get("cracked"),
+                "whitelist": "",
+                "strategy": strategy,
+                "kind": kind,
+                "elapsed": elapsed,
+            }
+            existing = ram_findings.get(ip_port)
+            if existing is None:
+                ram_findings[ip_port] = row
+                continue
+            existing["last_seen"] = now
+            existing["times_seen"] = int(existing.get("times_seen") or 1) + 1
+            existing["players_online"] = row["players_online"]
+            existing["max_players"] = row["max_players"]
+            existing["motd"] = row["motd"]
+            existing["version"] = row["version"]
+            existing["protocol"] = row["protocol"]
+            ever = set(existing.get("players_ever") or [])
+            ever.update(names)
+            existing["players_ever"] = sorted(ever, key=str.lower)[:500]
+            existing["players_now"] = names
+            if kind == "discovery" and not existing.get("strategy"):
+                existing["strategy"] = strategy
+                existing["kind"] = kind
+            try:
+                existing["elapsed"] = max(
+                    float(existing.get("elapsed") or 0), float(elapsed))
+            except Exception:
+                pass
+
+    def upload_ram():
+        if not ramdb:
+            return
+        items = list(ram_findings.items())
+        pending_failures = [ip for ip in ram_failures if ip not in ram_findings]
+        if not items and not pending_failures:
+            return
+        total = {"uploaded": 0, "new": 0, "new_def": 0,
+                 "updated": 0, "revived": 0, "failed": 0}
+        finding_chunks = [items[start:start + 10000]
+                          for start in range(0, len(items), 10000)]
+        failure_chunks = [pending_failures[start:start + 10000]
+                          for start in range(0, len(pending_failures), 10000)]
+        for index in range(max(len(finding_chunks), len(failure_chunks))):
+            chunk_items = (finding_chunks[index]
+                           if index < len(finding_chunks) else [])
+            chunk = dict(chunk_items)
+            failures = (failure_chunks[index]
+                        if index < len(failure_chunks) else [])
+            if not chunk and not failures:
+                continue
+            try:
+                resp = scanner.netdb_ram_upload(
+                    url, token, node, list(chunk.values()),
+                    failures=failures)
+            except Exception as exc:
+                print(f"  ram upload failed: {exc}; keeping findings", flush=True)
+                break
+            if not isinstance(resp, dict) or not resp.get("ok"):
+                print("  ram upload rejected; keeping findings", flush=True)
+                break
+            for key in chunk:
+                ram_findings.pop(key, None)
+            for ip in failures:
+                ram_failures.discard(ip)
+            for key in total:
+                total[key] += int(resp.get(key) or 0)
+        if total["uploaded"] or total["failed"]:
+            offline = (f", {total['failed']} offline"
+                       if total["failed"] else "")
+            print(f"  ram upload: {total['uploaded']} finding(s): "
+                  f"{total['new']} new ({total['new_def']} on 25565), "
+                  f"{total['updated']} updated, "
+                  f"{total['revived']} revived{offline}", flush=True)
 
     def maybe_cracked():
         nonlocal last_cracked
@@ -1670,9 +1785,12 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     last_wait_log = now
                 if sync_every and (last_sync == 0.0
                                    or now - last_sync >= sync_every):
-                    _work_queue_sync(url, token)
+                    if ramdb:
+                        upload_ram()
+                    else:
+                        _work_queue_sync(url, token)
                     last_sync = time.time()
-                if cracked_recheck and not stop_event.is_set():
+                if cracked_recheck and not ramdb and not stop_event.is_set():
                     maybe_cracked()
                 if max_rounds and rounds >= max_rounds:
                     break
@@ -1702,37 +1820,44 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                             "updated": 0, "revived": 0}
 
             # Snapshot before this batch so each response can be classified in
-            # real time as new, updated, or revived.
+            # real time as new, updated, or revived.  RAMDB mode has no local
+            # database and lets the server derive those counts on upload.
             before = {}
             offline_before = set()
             before_signatures = set()
             signature_last_seen = {}
-            try:
-                snapshot = _known_rows(slim=True)
-                for row in snapshot:
-                    ip_port = str(row.get("ip_port") or "")
-                    if not ip_port:
-                        continue
-                    try:
-                        before[ip_port] = float(row.get("last_seen") or 0)
-                    except Exception:
-                        before[ip_port] = 0.0
-                    try:
-                        if int(row.get("online", 1) or 0) == 0:
-                            offline_before.add(ip_port)
-                    except Exception:
-                        pass
-                before_signatures, signature_last_seen = _signature_index(
-                    snapshot)
-            except Exception as exc:
-                print(f"  could not load pre-scan snapshot: {exc}",
-                      flush=True)
+            if not ramdb:
+                try:
+                    snapshot = _known_rows(slim=True)
+                    for row in snapshot:
+                        ip_port = str(row.get("ip_port") or "")
+                        if not ip_port:
+                            continue
+                        try:
+                            before[ip_port] = float(row.get("last_seen") or 0)
+                        except Exception:
+                            before[ip_port] = 0.0
+                        try:
+                            if int(row.get("online", 1) or 0) == 0:
+                                offline_before.add(ip_port)
+                        except Exception:
+                            pass
+                    before_signatures, signature_last_seen = _signature_index(
+                        snapshot)
+                except Exception as exc:
+                    print(f"  could not load pre-scan snapshot: {exc}",
+                          flush=True)
 
             def make_on_hit():
                 counts = {"new": 0, "new_def": 0,
                           "updated": 0, "revived": 0}
-                seen = set(before_signatures)
                 lock = threading.Lock()
+                if ramdb:
+                    def on_hit(result):
+                        with lock:
+                            status.hit("response")
+                    return on_hit, counts, lock
+                seen = set(before_signatures)
 
                 def on_hit(result):
                     with lock:
@@ -1776,17 +1901,23 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                             f"{'...' if len(ids) > 8 else ''})")
                 on_hit, counts, _lock = make_on_hit()
                 started = time.perf_counter()
+                failed = []
                 try:
                     _results, ran = run_round(
                         specs, [port], rate=rate, wait=wait,
                         scan_duration=min(scan_duration, 60),
                         stop_event=stop_event, backend=state["backend"],
-                        on_hit=on_hit, log=status.note)
+                        on_hit=on_hit, log=status.note,
+                        failed_targets=failed if ramdb else None,
+                        persist=not ramdb)
                 except Exception as exc:
                     status.note(f"  rescan batch failed: {exc}")
                     ran = False
                     _results = []
                 elapsed = time.perf_counter() - started
+                if ramdb:
+                    ram_failures.update(failed)
+                store_ram(_results, "", "rescan", elapsed)
                 for key in batch_counts:
                     batch_counts[key] += counts[key]
                 if ran and not stop_event.is_set():
@@ -1866,17 +1997,19 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                         specs, list(ports_key), rate=rate, wait=wait,
                         scan_duration=scan_duration,
                         stop_event=stop_event, backend=state["backend"],
-                        on_hit=on_hit, log=status.note)
+                        on_hit=on_hit, log=status.note,
+                        persist=not ramdb)
                 except Exception as exc:
                     status.note(f"  range batch failed: {exc}")
                     results, ran = [], False
                 elapsed = time.perf_counter() - started
+                store_ram(results, group_strategy, group_kind, elapsed)
                 for key in batch_counts:
                     batch_counts[key] += counts[key]
                 if ran and not stop_event.is_set():
                     try:
                         score_reports = []
-                        if (group_kind == "discovery"
+                        if (not ramdb and group_kind == "discovery"
                                 and group_strategy not in ("", "-")):
                             score_reports.append({
                                 "strategy": group_strategy,
@@ -1901,17 +2034,25 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     except Exception:
                         pass
             status.stop()
-            print(f"  batch finds: {batch_counts['new']} new "
-                  f"({batch_counts['new_def']} on 25565), "
-                  f"{batch_counts['updated']} updated, "
-                  f"{batch_counts['revived']} revived", flush=True)
+            if ramdb:
+                print(f"  ramdb: {len(ram_findings)} finding(s) buffered",
+                      flush=True)
+            else:
+                print(f"  batch finds: {batch_counts['new']} new "
+                      f"({batch_counts['new_def']} on 25565), "
+                      f"{batch_counts['updated']} updated, "
+                      f"{batch_counts['revived']} revived", flush=True)
             rounds += 1
             now = time.time()
             if sync_every and (last_sync == 0.0
                                or now - last_sync >= sync_every):
-                _work_queue_sync(url, token)
+                if ramdb:
+                    upload_ram()
+                else:
+                    _work_queue_sync(url, token)
                 last_sync = now
-            maybe_cracked()
+            if not ramdb:
+                maybe_cracked()
             if max_rounds and rounds >= max_rounds:
                 break
     except KeyboardInterrupt:
@@ -1919,7 +2060,10 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
         stop_event.set()
         return 130
     print("\nshared work queue stopping; final sync...")
-    _work_queue_sync(url, token)
+    if ramdb:
+        upload_ram()
+    else:
+        _work_queue_sync(url, token)
     return 0
 
 

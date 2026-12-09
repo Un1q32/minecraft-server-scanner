@@ -232,6 +232,7 @@ WORK_BLOCK_GROUP = 32           # /20 blocks packed into one work item
 WORK_DISCOVERY_BATCH = 256      # discovery items per generation pass
 WORK_DISCOVERY_GROUP = 1        # specs packed into one discovery item
 WORK_ITEM_MAX_PROBES = 200000   # split larger ranges into multiple items
+MAX_RAM_FINDINGS = 20000        # per in-memory upload request
 WORK_SCORE_DEFAULT = 1_000_000  # never scored yet, like local StrategyPicker
 WORK_SCORE_EXPLORE = 0.10       # random strategy share
 WORK_RECENT = {
@@ -1522,9 +1523,109 @@ def merge_row(con, row):
     return True
 
 
-# --------------------------------------------------------------------------- #
-# Auth
-# --------------------------------------------------------------------------- #
+def merge_ram_findings(db_path, findings, failures=None):
+    """Merge in-memory findings and derive new/updated/revived counts.
+
+    ``failures`` are known servers whose status handshake failed; existing
+    rows are marked offline. Returns totals and updates discovery strategy
+    scores from the server's own before/after comparison.
+    """
+    counts = {"uploaded": 0, "new": 0, "new_def": 0,
+              "updated": 0, "revived": 0, "failed": 0}
+    score_counts = {}
+    now = _utcnow()
+    seen = set()
+    with _db_lock:
+        con = db_connect(db_path)
+        try:
+            for raw in findings or []:
+                if not isinstance(raw, dict):
+                    continue
+                strategy = str(raw.get("strategy") or "")
+                kind = str(raw.get("kind") or "")
+                row = sanitize_row(raw)
+                if row is None:
+                    continue
+                ip_port = row["ip_port"]
+                if ip_port in seen:
+                    continue
+                seen.add(ip_port)
+                old = con.execute(
+                    "SELECT last_seen, online FROM servers"
+                    " WHERE ip_port=?", (ip_port,)).fetchone()
+                if old is None:
+                    result_kind = "new"
+                else:
+                    try:
+                        last_seen = float(old[0] or 0)
+                    except Exception:
+                        last_seen = 0.0
+                    try:
+                        was_online = int(old[1] if old[1] is not None else 1)
+                    except Exception:
+                        was_online = 1
+                    if (was_online == 0
+                            or (last_seen and now - last_seen > 7 * 86400)):
+                        result_kind = "revived"
+                    else:
+                        result_kind = "updated"
+                if not merge_row(con, row):
+                    continue
+                counts["uploaded"] += 1
+                counts[result_kind] += 1
+                if result_kind == "new" and row["port"] == 25565:
+                    counts["new_def"] += 1
+                if kind == "discovery" and strategy:
+                    entry = score_counts.setdefault(
+                        strategy, {"new": 0, "new_def": 0,
+                                   "revived": 0, "elapsed": 0.0})
+                    if result_kind == "new":
+                        entry["new"] += 1
+                    elif result_kind == "revived":
+                        entry["revived"] += 1
+                    if result_kind == "new" and row["port"] == 25565:
+                        entry["new_def"] += 1
+                    try:
+                        entry["elapsed"] = max(
+                            entry["elapsed"], float(raw.get("elapsed") or 0))
+                    except Exception:
+                        pass
+            if failures:
+                valid = []
+                seen_fail = set()
+                for raw in failures:
+                    ip_port = str(raw or "").strip()
+                    if (not IP_PORT_RE.match(ip_port)
+                            or ip_port in seen_fail or ip_port in seen):
+                        continue
+                    seen_fail.add(ip_port)
+                    valid.append(ip_port)
+                for start in range(0, len(valid), 500):
+                    chunk = valid[start:start + 500]
+                    marks = ",".join("?" * len(chunk))
+                    cur = con.execute(
+                        f"UPDATE server_state SET online=0,"
+                        f" players_online=0, players_now=NULL,"
+                        f" seq=(SELECT COALESCE(MAX(seq), 0) + 1"
+                        f"      FROM server_state)"
+                        f" WHERE ip_port IN ({marks})"
+                        f" AND (online != 0 OR players_online != 0"
+                        f"      OR (players_now IS NOT NULL"
+                        f"          AND players_now NOT IN ('', '[]')))",
+                        chunk)
+                    counts["failed"] += max(0, int(cur.rowcount or 0))
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+    for strategy, entry in score_counts.items():
+        _work_score_update(db_path, strategy, entry["new"],
+                           entry["new_def"], entry["revived"],
+                           entry["elapsed"])
+    return counts
+
 
 def _client_ip(handler):
     try:
@@ -2400,6 +2501,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         if parsed.path not in ("/api/sync", "/api/work/claim",
                                "/api/work/complete", "/api/work/release",
+                               "/api/ram/upload",
                                "/api/notes/sync", "/api/history/sync"):
             self._send_json(404, {"error": "not found"})
             return
@@ -2419,7 +2521,8 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(payload, dict):
             self._send_json(400, {"error": "invalid JSON"})
             return
-        if (parsed.path in ("/api/sync", "/api/history/sync")
+        if (parsed.path in ("/api/sync", "/api/history/sync",
+                            "/api/ram/upload")
                 and not self._require_sync_format(payload)):
             return
         if parsed.path in ("/api/work/claim", "/api/work/complete",
@@ -2472,6 +2575,35 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 released = release_work(node, ids)
                 self._send_json(200, {"ok": True, "released": released})
+            return
+        if parsed.path == "/api/ram/upload":
+            node = str(payload.get("node", "") or "").strip()
+            if (not node or len(node) > 128
+                    or not re.fullmatch(r"[A-Za-z0-9._:-]+", node)):
+                self._send_json(400, {"error": "bad node id"})
+                return
+            findings = payload.get("findings", [])
+            failures = payload.get("failures", [])
+            if (not isinstance(findings, list)
+                    or len(findings) > MAX_RAM_FINDINGS
+                    or not isinstance(failures, list)
+                    or len(failures) > MAX_RAM_FINDINGS):
+                self._send_json(400, {"error": "bad 'findings'/'failures' list"})
+                return
+            try:
+                counts = merge_ram_findings(self.server.db_path, findings,
+                                            failures)
+            except Exception as exc:
+                print(f"ram upload failed: {exc}", file=sys.stderr,
+                      flush=True)
+                self._send_json(500, {"error": "merge failed"})
+                return
+            if counts.get("uploaded") or counts.get("failed"):
+                writer = getattr(self.server, "zstd_writer", None)
+                if writer is not None:
+                    writer.notify()
+            self._send_json(200, {"ok": True, **counts,
+                                  "now": _utcnow()})
             return
         if parsed.path == "/api/notes/sync":
             incoming = payload.get("notes", [])
