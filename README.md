@@ -313,6 +313,7 @@ creation, create it with CPython first.
     python mcscan.py --local-continuous      # standalone self-tuning forever scan
     python mcscan.py --whitelist-loop        # slowly fill blank whitelist rows
     python mcscan.py --high-res              # local rescan-focused, 5-minute player tier
+    python mcscan.py --revive-offline        # continuously rescan offline servers
     python mcscan.py --recheck-whitelist 1.2.3.4:25565  # probe whitelist status
     python mcscan.py --recheck-cracked 1.2.3.4:25565    # probe cracked/online mode
     python mcscan.py --rescan 1.2.3.4:25565  # re-ping, update local DB
@@ -364,12 +365,21 @@ empty, then continues with the normal incremental sync of both DBs.
     python mcscan.py --continuous            # shared work queue (needs netdb.json)
     python mcscan.py --local-continuous      # standalone local scheduler
     python mcscan.py --high-res              # local rescan-focused mode
+    python mcscan.py --revive-offline        # continuously rescan offline servers
 
 `--continuous` now uses the shared DB work queue: dbserver generates
 block, rescan, and discovery work items, and nodes claim and complete them.
 `--local-continuous` is the fully standalone scheduler described below; it
 works with no server at all and can still sync results if `netdb.json` exists.
 `--high-res` is local-only rescan-focused mode.
+
+`--revive-offline` is a separate local loop that only rescans known offline
+servers, oldest first, in batches sized to the handshake pool (up to 25,000
+per round). It uses direct status handshakes by default (`--backend python`)
+so a masscan miss cannot keep a live server offline; pass `--backend
+masscan` for speed. It loops until stopped, starts a new pass when every
+offline server has been tried, and syncs to the shared DB when `netdb.json`
+is configured.
 
 The rest of this section describes the **local** scheduler used by
 `--local-continuous` and `--high-res`.

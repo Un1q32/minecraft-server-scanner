@@ -1287,6 +1287,24 @@ def query_server_db_rescan():
             con.close()
 
 
+def query_offline_servers():
+    """Known servers marked offline, oldest sighting first.
+
+    Used by the offline-revival loop; returns only the slim columns it needs.
+    """
+    _ensure_server_db()
+    import sqlite3
+    with _SERVER_DB_LOCK:
+        con = _server_db_connect()
+        try:
+            con.row_factory = sqlite3.Row
+            return [dict(r) for r in con.execute(
+                "SELECT ip_port, port, online, last_seen FROM servers"
+                " WHERE online=0 ORDER BY last_seen ASC")]
+        finally:
+            con.close()
+
+
 def mark_rescanned_ranges(cidrs, timestamp=None):
     """Record that every known server inside ``cidrs`` was rescanned.
 

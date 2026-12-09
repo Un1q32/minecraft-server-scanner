@@ -33,6 +33,8 @@ separated -- e.g. "1.0.0.0/8, AS13335, mc.example.com".
                                     DB servers with no whitelist verdict
   mcscan.py --high-res              rescan-focused continuous mode: rescan
                                     every round with 5/30-minute due spacing
+  mcscan.py --revive-offline        continuously rescan known offline servers
+                                    to bring them back online
 
 Discovery only (status ping + player sample) unless --recheck-whitelist
 or --recheck-cracked is used, which run the same login probes as the GUI's
@@ -995,6 +997,19 @@ def cmd_continuous(args):
     except Exception as exc:
         print(f"error: could not load continuous mode: {exc}")
         return 1
+    if getattr(args, "revive_offline", False):
+        backend = getattr(args, "backend", "auto")
+        if backend in ("auto", "minescan"):
+            backend = "python"
+        return continuous.run_offline_revival(
+            rate=args.rate,
+            wait=args.wait,
+            scan_duration=getattr(args, "scan_duration", 300),
+            sync_every=getattr(args, "sync_every", 300),
+            backend=backend,
+            stop_event=_CLI_STOP,
+            max_rounds=getattr(args, "rounds", None),
+        )
     strategies = None
     if getattr(args, "strategies", None):
         strategies = [s.strip() for s in args.strategies.split(",")
@@ -1165,12 +1180,18 @@ def main(argv=None):
              "--rescan-every 1), revisit players every 5 minutes and recent "
              "servers every 30 minutes")
     parser.add_argument(
+        "--revive-offline", action="store_true",
+        help="continuously rescan known offline servers to bring them back "
+             "online; uses the Python backend by default for reliable "
+             "handshakes (override with --backend)")
+    parser.add_argument(
         "--scan-duration", type=int, default=300, metavar="SECS",
-        help="time box per scan round in --continuous (default: 300)")
+        help="time box per scan round in --continuous/--revive-offline "
+             "(default: 300)")
     parser.add_argument(
         "--sync-every", type=int, default=300, metavar="SECS",
-        help="shared-DB sync cadence in --continuous and --whitelist-loop "
-             "(default: 300)")
+        help="shared-DB sync cadence in --continuous, --revive-offline and "
+             "--whitelist-loop (default: 300)")
     parser.add_argument(
         "--state-file", default="strategies.json", metavar="FILE",
         help="strategy score file for --continuous "
@@ -1211,8 +1232,8 @@ def main(argv=None):
              "database (lower disk/SQLite overhead on slow systems)")
     parser.add_argument(
         "--rounds", type=int, default=None, metavar="N",
-        help="--continuous: stop after N rounds; --whitelist-loop: stop "
-             "after N probes (testing)")
+        help="--continuous/--revive-offline: stop after N rounds; "
+             "--whitelist-loop: stop after N probes (testing)")
     parser.add_argument(
         "--backend", default="auto",
         choices=("auto", "masscan", "minescan", "python"),
@@ -1238,6 +1259,7 @@ def main(argv=None):
             and not args.local_continuous \
             and not args.whitelist_loop \
             and not args.high_res \
+            and not args.revive_offline \
             and args.import_prism is None \
             and args.recheck_whitelist is None and args.set_whitelist is None \
             and args.recheck_cracked is None and args.set_cracked is None \
@@ -1250,6 +1272,14 @@ def main(argv=None):
                                 or args.local_continuous):
         print("error: --whitelist-loop cannot be combined with "
               "--continuous/--local-continuous/--high-res", flush=True)
+        return 2
+    if args.revive_offline and (args.continuous or args.high_res
+                                or args.local_continuous
+                                or args.whitelist_loop
+                                or args.targets is not None):
+        print("error: --revive-offline cannot be combined with "
+              "--continuous/--local-continuous/--high-res/--whitelist-loop "
+              "or a direct --scan target list", flush=True)
         return 2
     if args.ramdb and not args.continuous:
         print("error: --ramdb requires --continuous (shared queue mode)",
@@ -1297,7 +1327,8 @@ def main(argv=None):
             rc = cmd_set_cracked(*args.set_cracked) or rc
         if args.rescan is not None:
             rc = cmd_rescan(args.rescan) or rc
-        if args.continuous or args.high_res or args.local_continuous:
+        if (args.continuous or args.high_res or args.local_continuous
+                or args.revive_offline):
             rc = cmd_continuous(args) or rc
         if args.whitelist_loop:
             rc = cmd_whitelist_loop(args) or rc

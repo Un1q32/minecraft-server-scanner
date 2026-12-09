@@ -89,6 +89,8 @@ DENSE_SUBNET_IPS = 32           # slash16b: only /16s with this many IPs
 DENSE_IP_SERVERS = 8            # slash32c: only IPs with this many servers
 OFFLINE_RESCAN_MAX = 10000      # offline hosts merged into an online rescan
 OFFLINE_RESCAN_MAX_IDLE = 40000 # offline hosts when no online rescan is due
+OFFLINE_REVIVAL_BATCH = 25000   # offline hosts checked per revival round
+OFFLINE_REVIVAL_POLL = 60       # wait when no offline servers remain
 OFFLINE_RESCAN_VERY_FRESH_SHARE = 0.25  # up to 25%, carved from the >3d pool
 OFFLINE_RESCAN_FRESH_SHARE = 0.25       # quota for 3-24 hour old offline rows
 OFFLINE_RESCAN_RECENT_SHARE = 0.25      # quota for 1-3 day old offline rows
@@ -1136,6 +1138,135 @@ def _sync_now(url, token):
     except Exception:
         pass
     return True
+
+
+def run_offline_revival(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
+                        sync_every=DEFAULT_SYNC_EVERY, backend="python",
+                        stop_event=None, max_rounds=None):
+    """Continuously rescan known offline servers to revive them.
+
+    Unlike normal rescan rounds this ignores online servers entirely: it
+    walks the offline set oldest-first in bounded batches, so a large
+    stale/offline backlog cannot starve live rescans. A full pass clears
+    the in-memory attempted set and starts over, so servers that stay
+    offline are retried without blocking the rest of the set.
+    """
+    stop_event = stop_event or threading.Event()
+    try:
+        cfg = scanner.netdb_load_config()
+        url = (cfg.get("url", "") or "").strip()
+        token = (cfg.get("token", "") or "").strip()
+    except Exception:
+        url = token = ""
+    can_sync = bool(url and token)
+    try:
+        capacity = int(scanner.STATUS_WORKERS * max(1, scan_duration)
+                       / max(0.5, scanner.STATUS_TIMEOUT) * 0.8)
+    except Exception:
+        capacity = OFFLINE_REVIVAL_BATCH
+    batch_size = max(1000, min(OFFLINE_REVIVAL_BATCH, capacity))
+    print(f"offline revival: rate={rate}pps wait={wait}s "
+          f"scan_duration={scan_duration}s backend={backend} "
+          f"batch={batch_size}"
+          f"{' sync' if can_sync else ''}", flush=True)
+    attempted = set()
+    rounds = 0
+    last_sync = 0.0
+    try:
+        while not stop_event.is_set() and not scanner.shutdown_requested():
+            try:
+                rows = scanner.query_offline_servers() or []
+            except Exception as exc:
+                print(f"  could not load offline servers: {exc}", flush=True)
+                if stop_event.wait(OFFLINE_REVIVAL_POLL):
+                    break
+                continue
+            pending = []
+            for row in rows:
+                ip_port = str(row.get("ip_port") or "").strip()
+                if not ip_port or ip_port in attempted:
+                    continue
+                pending.append(row)
+            if not pending:
+                if rows:
+                    attempted.clear()
+                    print("  offline revival: full pass complete; "
+                          "starting over", flush=True)
+                    continue
+                print(f"  offline revival: no offline servers; waiting "
+                      f"{OFFLINE_REVIVAL_POLL}s", flush=True)
+                if stop_event.wait(OFFLINE_REVIVAL_POLL):
+                    break
+                continue
+            pending.sort(key=lambda row: float(row.get("last_seen") or 0))
+            batch = pending[:batch_size]
+            by_port = {}
+            for row in batch:
+                ip_port = str(row.get("ip_port") or "").strip()
+                if not ip_port:
+                    continue
+                attempted.add(ip_port)
+                try:
+                    ip, port = ip_port.rsplit(":", 1)
+                    port = int(port)
+                except Exception:
+                    continue
+                if ip and port:
+                    by_port.setdefault(port, []).append(ip)
+            if not by_port:
+                continue
+            rounds += 1
+            status = LiveStatus(show_counts=False)
+            status.start(f"offline revival round {rounds}")
+            revived = 0
+            deadline = time.monotonic() + max(30, scan_duration)
+
+            def on_hit(_result, _status=status):
+                _status.hit("response")
+
+            try:
+                for port, ips in sorted(
+                        by_port.items(), key=lambda kv: -len(kv[1])):
+                    if (stop_event.is_set()
+                            or scanner.shutdown_requested()):
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 1:
+                        break
+                    try:
+                        results, ran = run_round(
+                            ips, [port], rate=rate, wait=wait,
+                            scan_duration=remaining,
+                            stop_event=stop_event, backend=backend,
+                            on_hit=on_hit, log=status.note)
+                    except Exception as exc:
+                        status.note(f"  port {port} revival failed: {exc}")
+                        continue
+                    if ran:
+                        revived += len(results)
+                    else:
+                        status.note(
+                            f"  port {port}: scan did not run; "
+                            f"{len(ips)} target(s) stay offline")
+            finally:
+                status.stop()
+            print(f"  offline revival: {revived} responded of "
+                  f"{len(batch)} checked; "
+                  f"{max(0, len(rows) - revived)} still offline", flush=True)
+            now = time.time()
+            if (can_sync and sync_every
+                    and (last_sync == 0.0
+                         or now - last_sync >= sync_every)):
+                _sync_now(url, token)
+                last_sync = now
+            if max_rounds and rounds >= max_rounds:
+                break
+    except KeyboardInterrupt:
+        print("\noffline revival interrupted.", flush=True)
+        stop_event.set()
+        return 130
+    print("\noffline revival stopping.", flush=True)
+    return 0
 
 
 def run_whitelist_loop(*, interval=DEFAULT_WHITELIST_INTERVAL,
