@@ -1376,8 +1376,13 @@ def sanitize_row(raw):
     }
 
 
-def merge_row(con, row):
-    """Upsert one sanitized row. Returns True if it created/advanced state."""
+def merge_row(con, row, meta=None):
+    """Upsert one sanitized row. Returns True if it created/advanced state.
+
+    When ``meta`` is a dict, it receives ``kind``: ``new``, ``updated``, or
+    ``revived``. The classification reuses the row lookup already needed for
+    the merge, so callers can derive score counts without a second query.
+    """
     cur = con.execute(
         "SELECT motd, players_online, max_players, version, protocol,"
         " cracked, whitelist, first_seen, last_seen, times_seen, last_source,"
@@ -1411,6 +1416,8 @@ def merge_row(con, row):
             con, row["ip_port"],
             row["first_seen"] or row["last_seen"] or fallback_now,
             replace=True)
+        if meta is not None:
+            meta["kind"] = "new"
         return True
     (o_motd, o_on, o_max, o_ver, o_proto, o_cracked, o_wl,
      o_first, o_last, o_times, o_src, o_now, o_ever, o_online) = old
@@ -1432,6 +1439,12 @@ def merge_row(con, row):
                            else (0 if int(o_online) == 0 else 1))
     except Exception:
         old_online_flag = 1
+    if meta is not None:
+        if (old_online_flag == 0
+                or (o_last and _utcnow() - o_last > 7 * 86400)):
+            meta["kind"] = "revived"
+        else:
+            meta["kind"] = "updated"
     incoming_online_flag = 1 if row.get("online", 1) else 0
     reset_first_seen = (
         incoming_newer and old_online_flag == 0
@@ -1533,7 +1546,6 @@ def merge_ram_findings(db_path, findings, failures=None):
     counts = {"uploaded": 0, "new": 0, "new_def": 0,
               "updated": 0, "revived": 0, "failed": 0}
     score_counts = {}
-    now = _utcnow()
     seen = set()
     with _db_lock:
         con = db_connect(db_path)
@@ -1550,27 +1562,10 @@ def merge_ram_findings(db_path, findings, failures=None):
                 if ip_port in seen:
                     continue
                 seen.add(ip_port)
-                old = con.execute(
-                    "SELECT last_seen, online FROM servers"
-                    " WHERE ip_port=?", (ip_port,)).fetchone()
-                if old is None:
-                    result_kind = "new"
-                else:
-                    try:
-                        last_seen = float(old[0] or 0)
-                    except Exception:
-                        last_seen = 0.0
-                    try:
-                        was_online = int(old[1] if old[1] is not None else 1)
-                    except Exception:
-                        was_online = 1
-                    if (was_online == 0
-                            or (last_seen and now - last_seen > 7 * 86400)):
-                        result_kind = "revived"
-                    else:
-                        result_kind = "updated"
-                if not merge_row(con, row):
+                meta = {}
+                if not merge_row(con, row, meta):
                     continue
+                result_kind = meta.get("kind", "updated")
                 counts["uploaded"] += 1
                 counts[result_kind] += 1
                 if result_kind == "new" and row["port"] == 25565:
