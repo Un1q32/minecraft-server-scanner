@@ -1580,8 +1580,8 @@ function drawOnlineChart() {
   ctx.rect(left, top, pw, ph);
   ctx.clip();
   ctx.strokeStyle = CHART_COLORS[0];
-  ctx.globalAlpha = 0.28;
-  ctx.lineWidth = 1;
+  ctx.globalAlpha = 0.85;
+  ctx.lineWidth = 1.5;
   ctx.beginPath();
   let rawStarted = false;
   for (const point of points) {
@@ -1602,35 +1602,25 @@ function drawOnlineChart() {
   ctx.restore();
   ctx.globalAlpha = 1;
 
-  // 3-hour median: the main trend, so one bad hourly sample does not
-  // dominate the whole graph.
+  // 3-hour median: a dashed trend line over the raw samples, so one bad
+  // hourly sample does not dominate the whole graph.
   ctx.save();
   ctx.beginPath();
   ctx.rect(left, top, pw, ph);
   ctx.clip();
-  if (points.length > 1) {
-    ctx.beginPath();
-    ctx.moveTo(xAt(firstTime), base);
-    for (let i = 0; i < points.length; i += 1) {
-      ctx.lineTo(xAt(points[i].t), yAt(trend[i]));
-    }
-    ctx.lineTo(xAt(lastTime), base);
-    ctx.closePath();
-    ctx.fillStyle = CHART_COLORS[0];
-    ctx.globalAlpha = 0.15;
-    ctx.fill();
-    ctx.globalAlpha = 1;
-  }
-
   ctx.beginPath();
   ctx.moveTo(xAt(points[0].t), yAt(trend[0]));
   for (let i = 1; i < points.length; i += 1) {
     ctx.lineTo(xAt(points[i].t), yAt(trend[i]));
   }
-  ctx.strokeStyle = CHART_COLORS[0];
-  ctx.lineWidth = 1.8;
+  ctx.strokeStyle = CHART_COLORS[2];
+  ctx.globalAlpha = 0.75;
+  ctx.lineWidth = 1.2;
+  ctx.setLineDash([4, 3]);
   ctx.stroke();
+  ctx.setLineDash([]);
   ctx.restore();
+  ctx.globalAlpha = 1;
 
   if (points.length <= 300) {
     for (let i = 0; i < points.length; i += 1) {
@@ -1676,17 +1666,17 @@ function drawOnlineChart() {
     ctx.lineTo(x, base);
     ctx.stroke();
     ctx.globalAlpha = 1;
-    ctx.fillStyle = CHART_COLORS[2];
+    ctx.fillStyle = CHART_COLORS[0];
     ctx.beginPath();
-    ctx.arc(x, yAt(trend[hover]), 3, 0, Math.PI * 2);
+    ctx.arc(x, yAt(point.online), 3, 0, Math.PI * 2);
     ctx.fill();
-    if (point.online < valueMin || point.online > valueMax) {
-      const offTop = point.online > valueMax;
-      const y = offTop ? top + 3 : base - 3;
-      ctx.beginPath();
-      ctx.arc(x, y, 2, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    ctx.strokeStyle = CHART_COLORS[2];
+    ctx.globalAlpha = 0.8;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(x, yAt(trend[hover]), 2.5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
   }
 
   const tickCount = Math.max(2, Math.min(5, Math.floor(pw / 120) + 1));
@@ -1807,7 +1797,7 @@ function showOnlineTip(index, clientX, clientY) {
     `${chartTime(point.t)} — ${point.online.toLocaleString()} online` +
     (point.total ? ` of ${point.total.toLocaleString()}` : "") +
     (trend !== undefined
-      ? ` · 3h median ${Math.round(trend).toLocaleString()}`
+      ? ` · 3h trend ${Math.round(trend).toLocaleString()}`
       : "");
   onlineTip.hidden = false;
   const rect = onlineChart.parentElement.getBoundingClientRect();
@@ -1823,7 +1813,7 @@ function renderOnline() {
   if (!onlineData) {
     return;
   }
-  onlineTitle.textContent = "SERVERS ONLINE PER HOUR · 3H MEDIAN";
+  onlineTitle.textContent = "SERVERS ONLINE PER HOUR · 3H TREND";
   drawOnlineChart();
 }
 
