@@ -461,6 +461,9 @@ def _work_generate_blocks(db_path, rows, ports):
         block_rows.append(item)
     ranges, _ports = continuous.strat_slash20_rescan(
         block_rows, ports, limit=WORK_BLOCK_BATCH)
+    # Drop blocks that are fully inside exclude.conf; partially excluded
+    # blocks still get swept, with masscan skipping the excluded part.
+    ranges = [spec for spec in ranges if _work_carve([spec])]
     added = 0
     for start in range(0, len(ranges), WORK_BLOCK_GROUP):
         batch = ranges[start:start + WORK_BLOCK_GROUP]
