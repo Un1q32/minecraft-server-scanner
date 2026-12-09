@@ -83,6 +83,7 @@ const dailyChart = document.getElementById("dailyChart");
 const dailyTip = document.getElementById("dailyTip");
 const dailyEmpty = document.getElementById("dailyEmpty");
 const dailyTitle = document.getElementById("dailyTitle");
+const dailyHourlyToggle = document.getElementById("dailyHourly");
 const onlineView = document.getElementById("onlineView");
 const onlineChart = document.getElementById("onlineChart");
 const onlineTip = document.getElementById("onlineTip");
@@ -127,6 +128,7 @@ let chartDrag = null;
 let chartRenderPending = false;
 let currentView = "table";
 let dailyData = null;
+let dailyHourly = false;
 let dailyGeom = null;
 let dailyRenderPending = false;
 let onlineData = null;
@@ -1183,6 +1185,24 @@ function dailyDateLabel(day, long) {
   return long ? `${label}, ${date.getUTCFullYear()}` : label;
 }
 
+const EASTERN_HOUR_FORMAT = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+function dailyHourLabel(hour, long) {
+  const date = new Date((Number(hour) || 0) * 1000);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  const label = EASTERN_HOUR_FORMAT.format(date).replace(",", "");
+  return long ? `${label} ET` : label;
+}
+
 // Earlier first_seen data contains a one-day spike that dominates the
 // chart, so the daily graph starts after it.
 const DAILY_GRAPH_MIN_DAY = "2026-12-02";
@@ -1215,6 +1235,44 @@ function buildDailyPoints(hours) {
     points.push({ day, n: counts.get(day) || 0 });
   }
   return points.filter((point) => point.day >= DAILY_GRAPH_MIN_DAY);
+}
+
+const DAILY_HOURLY_MAX_HOURS = 24 * 14;  // keep the hourly view readable
+
+function buildHourlyPoints(hours) {
+  if (!Array.isArray(hours) || !hours.length) {
+    return [];
+  }
+  const counts = new Map();
+  let first = Infinity;
+  let last = 0;
+  for (const entry of hours) {
+    const hour = Number(entry.h) || 0;
+    if (hour <= 0) {
+      continue;
+    }
+    const day = easternDay(hour);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day < DAILY_GRAPH_MIN_DAY) {
+      continue;
+    }
+    const count = Number(entry.n) || 0;
+    counts.set(hour, (counts.get(hour) || 0) + count);
+    first = Math.min(first, hour);
+    last = Math.max(last, hour);
+  }
+  if (!counts.size) {
+    return [];
+  }
+  let start = first;
+  if ((last - start) / 3600 + 1 > DAILY_HOURLY_MAX_HOURS) {
+    start = last - (DAILY_HOURLY_MAX_HOURS - 1) * 3600;
+  }
+  start = Math.floor(start / 3600) * 3600;
+  const points = [];
+  for (let hour = start; hour <= last; hour += 3600) {
+    points.push({ h: hour, day: easternDay(hour), n: counts.get(hour) || 0 });
+  }
+  return points;
 }
 
 function niceTick(value) {
@@ -1251,7 +1309,8 @@ function niceRange(minValue, maxValue, targetSteps = 5) {
 }
 
 function drawDailyChart() {
-  const points = (dailyData && dailyData.points) || [];
+  const points = (dailyData
+    && (dailyHourly ? dailyData.hourly : dailyData.points)) || [];
   const hover = dailyGeom ? dailyGeom.hover : -1;
   if (!points.length) {
     dailyGeom = null;
@@ -1321,9 +1380,10 @@ function drawDailyChart() {
     ctx.fillRect(x, y, barW, barH);
   }
 
+  const labelWidth = dailyHourly ? 100 : 64;
   const labelCount = Math.max(
     1,
-    Math.min(points.length, Math.floor(pw / 64) + 1),
+    Math.min(points.length, Math.floor(pw / labelWidth) + 1),
   );
   ctx.fillStyle = text;
   ctx.globalAlpha = 0.7;
@@ -1342,7 +1402,10 @@ function drawDailyChart() {
       x = left + pw;
     }
     ctx.textAlign = align;
-    ctx.fillText(dailyDateLabel(points[index].day), x, h - 9);
+    const label = dailyHourly
+      ? dailyHourLabel(points[index].h)
+      : dailyDateLabel(points[index].day);
+    ctx.fillText(label, x, h - 9);
   }
   ctx.globalAlpha = 1;
 
@@ -1381,8 +1444,11 @@ function showDailyTip(index, clientX, clientY) {
     return;
   }
   const point = dailyGeom.points[index];
+  const label = dailyHourly
+    ? dailyHourLabel(point.h, true)
+    : dailyDateLabel(point.day, true);
   dailyTip.textContent =
-    `${dailyDateLabel(point.day, true)} — ${plural(point.n, "new server")}`;
+    `${label} — ${plural(point.n, "new server")}`;
   dailyTip.hidden = false;
   const rect = dailyChart.parentElement.getBoundingClientRect();
   const width = dailyTip.offsetWidth || 160;
@@ -1397,8 +1463,41 @@ function renderDaily() {
   if (!dailyData) {
     return;
   }
-  dailyTitle.textContent = "NEW SERVERS FOUND PER DAY";
+  dailyTitle.textContent = dailyHourly
+    ? "NEW SERVERS FOUND PER HOUR"
+    : "NEW SERVERS FOUND PER DAY";
+  dailyChart.setAttribute(
+    "aria-label",
+    dailyHourly ? "New servers found per hour" : "New servers found per day",
+  );
   drawDailyChart();
+}
+
+function setDailyStatus(prefix = "") {
+  if (!dailyData) {
+    return;
+  }
+  const points = dailyHourly ? dailyData.hourly : dailyData.points;
+  if (!points.length) {
+    setStatus(`${prefix}No newly discovered servers recorded.`);
+    return;
+  }
+  let total = 0;
+  let active = 0;
+  for (const point of points) {
+    total += point.n;
+    if (point.n > 0) {
+      active += 1;
+    }
+  }
+  const unit = dailyHourly ? "hour" : "day";
+  const range = dailyHourly
+    ? `${dailyHourLabel(points[0].h, true)} – ` +
+      `${dailyHourLabel(points[points.length - 1].h, true)}`
+    : `${dailyDateLabel(points[0].day, true)} – ` +
+      `${dailyDateLabel(points[points.length - 1].day, true)}`;
+  setStatus(`${prefix}${plural(total, "server")} discovered across ` +
+            `${plural(active, unit)} | ${range}`);
 }
 
 function loadDaily(prefix = "") {
@@ -1414,23 +1513,28 @@ function loadDaily(prefix = "") {
   if (!parsed || !Array.isArray(parsed.hours)) {
     parsed = { hours: [] };
   }
-  const points = buildDailyPoints(parsed.hours);
-  let total = 0;
-  for (const point of points) {
-    total += point.n;
-  }
-  dailyData = { points };
+  dailyData = {
+    points: buildDailyPoints(parsed.hours),
+    hourly: buildHourlyPoints(parsed.hours),
+  };
   dailyTip.hidden = true;
-  renderDaily();
-  if (!points.length) {
-    setStatus(`${prefix}No newly discovered servers recorded.`);
-    return;
+  if (dailyGeom) {
+    dailyGeom.hover = -1;
   }
-  const active = points.filter((point) => point.n > 0).length;
-  setStatus(`${prefix}${plural(total, "server")} discovered across ` +
-            `${plural(active, "day")} | ` +
-            `${dailyDateLabel(points[0].day, true)} – ` +
-            `${dailyDateLabel(points[points.length - 1].day, true)}`);
+  renderDaily();
+  setDailyStatus(prefix);
+}
+
+if (dailyHourlyToggle) {
+  dailyHourlyToggle.addEventListener("change", () => {
+    dailyHourly = dailyHourlyToggle.checked;
+    dailyTip.hidden = true;
+    if (dailyGeom) {
+      dailyGeom.hover = -1;
+    }
+    renderDaily();
+    setDailyStatus("");
+  });
 }
 
 // -------------------------------------------------------------- online graph

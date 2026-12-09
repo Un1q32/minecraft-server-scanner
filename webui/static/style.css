@@ -355,6 +355,14 @@ body.resizing * {
   letter-spacing: 1px;
 }
 
+.dailyToggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 .dailyCanvasWrap {
   position: relative;
 }

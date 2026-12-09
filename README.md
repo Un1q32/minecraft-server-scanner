@@ -854,7 +854,9 @@ of data; use the mouse wheel to zoom, drag to pan, and double-click or
 The **New / day** tab graphs how many servers were first seen on each US
 Eastern day (DST-aware). Missing days are drawn as zero, and hovering a bar
 shows its exact count. Data before 2026-12-02 is omitted because earlier
-`first_seen` values contain a one-day spike that dominates the chart. It
+`first_seen` values contain a one-day spike that dominates the chart. Tick
+**Per hour** to switch the same data to hourly bars (the most recent 14
+days, zero-filled); hovering shows the Eastern hour and count. It
 uses the same durable `first_seen` value as the table, so discovery counts
 stay accurate even after the four-day activity history is pruned.
 
