@@ -355,6 +355,18 @@ body.resizing * {
   letter-spacing: 1px;
 }
 
+.dailyZoom {
+  display: flex;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.dailyZoom button {
+  padding: 1px 6px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
 .dailyCanvasWrap {
   position: relative;
 }

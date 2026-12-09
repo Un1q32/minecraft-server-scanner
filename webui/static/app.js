@@ -88,6 +88,10 @@ const onlineChart = document.getElementById("onlineChart");
 const onlineTip = document.getElementById("onlineTip");
 const onlineEmpty = document.getElementById("onlineEmpty");
 const onlineTitle = document.getElementById("onlineTitle");
+const onlineZoomIn = document.getElementById("onlineZoomIn");
+const onlineZoomOut = document.getElementById("onlineZoomOut");
+const onlineZoomZero = document.getElementById("onlineZoomZero");
+const onlineZoomFit = document.getElementById("onlineZoomFit");
 const versionsView = document.getElementById("versionsView");
 const versionsViewTab = document.getElementById("versionsViewTab");
 const versionChart = document.getElementById("versionChart");
@@ -131,6 +135,7 @@ let dailyGeom = null;
 let dailyRenderPending = false;
 let onlineData = null;
 let onlineGeom = null;
+let onlineZoom = null;
 let onlineRenderPending = false;
 let versionData = null;
 let versionGeom = null;
@@ -1500,14 +1505,33 @@ function drawOnlineChart() {
   const trend = onlineTrend(points, 3);
   let minTrend = Infinity;
   let maxTrend = 0;
+  let rawMax = 0;
+  for (const point of points) {
+    rawMax = Math.max(rawMax, point.online);
+  }
   for (const value of trend) {
     minTrend = Math.min(minTrend, value);
     maxTrend = Math.max(maxTrend, value);
   }
   const trendSpan = Math.max(1, maxTrend - minTrend);
   const pad = Math.max(100, Math.round(trendSpan * 0.05));
-  const { bottom: valueMin, top: valueMax, steps } =
-    niceRange(Math.max(0, minTrend - pad), maxTrend + pad);
+  const autoRange = niceRange(Math.max(0, minTrend - pad), maxTrend + pad);
+  const fullRange = niceRange(0, Math.max(1, rawMax));
+  const fullMin = 0;
+  const fullMax = Math.max(1, fullRange.top);
+  let viewMin = autoRange.bottom;
+  let viewMax = autoRange.top;
+  if (onlineZoom) {
+    viewMin = Math.max(fullMin, Math.min(onlineZoom.min, fullMax - 1));
+    viewMax = Math.max(viewMin + 1, Math.min(onlineZoom.max, fullMax));
+  }
+  const gridRange = niceRange(viewMin, viewMax);
+  const valueMin = gridRange.bottom;
+  const valueMax = gridRange.top;
+  const steps = gridRange.steps;
+  if (onlineZoom) {
+    onlineZoom = { min: valueMin, max: valueMax };
+  }
   const valueSpan = Math.max(1, valueMax - valueMin);
   const mid = "rgba(128,128,128,0.4)";
 
@@ -1580,6 +1604,10 @@ function drawOnlineChart() {
 
   // 3-hour median: the main trend, so one bad hourly sample does not
   // dominate the whole graph.
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(left, top, pw, ph);
+  ctx.clip();
   if (points.length > 1) {
     ctx.beginPath();
     ctx.moveTo(xAt(firstTime), base);
@@ -1602,6 +1630,7 @@ function drawOnlineChart() {
   ctx.strokeStyle = CHART_COLORS[0];
   ctx.lineWidth = 1.8;
   ctx.stroke();
+  ctx.restore();
 
   if (points.length <= 300) {
     for (let i = 0; i < points.length; i += 1) {
@@ -1681,7 +1710,54 @@ function drawOnlineChart() {
   }
   ctx.globalAlpha = 1;
 
-  onlineGeom = { left, top, pw, ph, t0, span, points, trend, hover };
+  onlineGeom = {
+    left, top, pw, ph, t0, span, points, trend, hover,
+    valueMin, valueMax, fullMin, fullMax,
+  };
+}
+
+function zoomOnline(deltaY, clientY = null) {
+  if (!onlineGeom || !deltaY) {
+    return;
+  }
+  const { top, ph, valueMin, valueMax, fullMin, fullMax } = onlineGeom;
+  const span = Math.max(1, valueMax - valueMin);
+  const fullSpan = Math.max(1, fullMax - fullMin);
+  const steps = Math.max(0.1, Math.min(4, Math.abs(deltaY) / 120));
+  const factor = deltaY < 0 ? Math.pow(0.5, steps) : Math.pow(2.0, steps);
+  const minSpan = Math.min(fullSpan, Math.max(100, fullSpan / 100));
+  const newSpan = Math.max(minSpan, Math.min(fullSpan, span * factor));
+  const rect = onlineChart.getBoundingClientRect();
+  const y = clientY === null ? top + ph / 2 : clientY - rect.top;
+  const fraction = Math.max(0, Math.min(1, (y - top) / ph));
+  const anchor = valueMax - fraction * span;
+  let newMax = anchor + fraction * newSpan;
+  let newMin = anchor - (1 - fraction) * newSpan;
+  if (newMin < fullMin) {
+    newMax += fullMin - newMin;
+    newMin = fullMin;
+  }
+  if (newMax > fullMax) {
+    newMin -= newMax - fullMax;
+    newMax = fullMax;
+  }
+  newMin = Math.max(fullMin, newMin);
+  newMax = Math.min(fullMax, Math.max(newMin + 1, newMax));
+  onlineZoom = { min: newMin, max: newMax };
+  drawOnlineChart();
+}
+
+function resetOnlineZoom() {
+  onlineZoom = null;
+  drawOnlineChart();
+}
+
+function showOnlineZero() {
+  if (!onlineGeom) {
+    return;
+  }
+  onlineZoom = { min: 0, max: onlineGeom.fullMax };
+  drawOnlineChart();
 }
 
 function scheduleOnlineRender() {
@@ -2418,6 +2494,29 @@ onlineChart.addEventListener("mouseleave", () => {
     scheduleOnlineRender();
   }
 });
+
+onlineChart.addEventListener("wheel", (event) => {
+  event.preventDefault();
+  zoomOnline(event.deltaY, event.clientY);
+}, { passive: false });
+
+onlineChart.addEventListener("dblclick", (event) => {
+  event.preventDefault();
+  resetOnlineZoom();
+});
+
+if (onlineZoomIn) {
+  onlineZoomIn.addEventListener("click", () => zoomOnline(-120));
+}
+if (onlineZoomOut) {
+  onlineZoomOut.addEventListener("click", () => zoomOnline(120));
+}
+if (onlineZoomZero) {
+  onlineZoomZero.addEventListener("click", showOnlineZero);
+}
+if (onlineZoomFit) {
+  onlineZoomFit.addEventListener("click", resetOnlineZoom);
+}
 
 versionChart.addEventListener("mousemove", (event) => {
   if (!versionGeom) {
