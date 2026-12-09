@@ -151,6 +151,7 @@ import ipaddress
 import json
 import math
 import os
+import random
 import re
 import secrets
 import shutil
@@ -231,6 +232,8 @@ WORK_BLOCK_GROUP = 32           # /20 blocks packed into one work item
 WORK_DISCOVERY_BATCH = 256      # discovery items per generation pass
 WORK_DISCOVERY_GROUP = 1        # specs packed into one discovery item
 WORK_ITEM_MAX_PROBES = 200000   # split larger ranges into multiple items
+WORK_SCORE_DEFAULT = 1_000_000  # never scored yet, like local StrategyPicker
+WORK_SCORE_EXPLORE = 0.10       # random strategy share
 WORK_RECENT = {
     "rescan": 10 * 60,
     "block": 6 * 3600,
@@ -239,12 +242,14 @@ WORK_RECENT = {
 
 _work_lock = threading.Lock()
 _work_generate_lock = threading.Lock()
+_work_score_lock = threading.Lock()
+_work_scores = {}
+_work_scores_loaded = False
 _work_items = {}                # key -> item
 _work_by_id = {}                # id -> key
 _work_recent = {}               # key -> not-before timestamp
 _work_next_id = 1
 _work_last_generate = 0.0
-_work_strategy_index = 0
 _work_rows_cache = (0.0, [])
 _work_ports = [25565]
 
@@ -513,8 +518,112 @@ def _work_generate_rescan(db_path, rows):
     return added
 
 
+def _work_scores_load(db_path):
+    global _work_scores, _work_scores_loaded
+    with _work_score_lock:
+        if _work_scores_loaded:
+            return
+        try:
+            import continuous
+            names = [n for n in continuous.STRATEGY_NAMES
+                     if n in continuous.STRATEGIES]
+        except Exception:
+            names = []
+        scores = {name: WORK_SCORE_DEFAULT for name in names}
+        try:
+            con = db_connect(db_path)
+            try:
+                con.execute(
+                    "CREATE TABLE IF NOT EXISTS db_meta ("
+                    " key TEXT PRIMARY KEY, value TEXT)")
+                for key, value in con.execute(
+                        "SELECT key, value FROM db_meta"
+                        " WHERE key LIKE 'work_score:%'"):
+                    name = str(key).split(":", 1)[1]
+                    if name in scores:
+                        try:
+                            scores[name] = int(value)
+                        except Exception:
+                            pass
+            finally:
+                con.close()
+        except Exception as exc:
+            print(f"work queue: could not load strategy scores: {exc}",
+                  file=sys.stderr, flush=True)
+        _work_scores = scores
+        _work_scores_loaded = True
+
+
+def _work_scores_snapshot(db_path):
+    _work_scores_load(db_path)
+    with _work_score_lock:
+        return dict(_work_scores)
+
+
+def _work_pick_strategy(db_path):
+    scores = _work_scores_snapshot(db_path)
+    try:
+        import continuous
+        enabled = [n for n in continuous.STRATEGY_NAMES
+                   if n in continuous.STRATEGIES]
+    except Exception:
+        enabled = []
+    if not enabled:
+        return "", WORK_SCORE_DEFAULT
+    untried = all(scores.get(n, WORK_SCORE_DEFAULT)
+                  in (0, WORK_SCORE_DEFAULT) for n in enabled)
+    if untried and "slash0" in enabled:
+        return "slash0", scores.get("slash0", WORK_SCORE_DEFAULT)
+    if random.random() < WORK_SCORE_EXPLORE:
+        name = random.choice(enabled)
+        return name, scores.get(name, WORK_SCORE_DEFAULT)
+    best = max(scores.get(n, 0) for n in enabled)
+    top = [n for n in enabled if scores.get(n, 0) == best]
+    name = random.choice(top)
+    return name, scores.get(name, WORK_SCORE_DEFAULT)
+
+
+def _work_score_update(db_path, strategy, new, new_def, revived, elapsed):
+    name = str(strategy or "")
+    try:
+        import continuous
+        if name not in continuous.STRATEGIES:
+            return
+    except Exception:
+        return
+    try:
+        new = max(0, int(new or 0))
+        new_def = max(0, int(new_def or 0))
+        revived = max(0, int(revived or 0))
+        elapsed = max(0.0, float(elapsed or 0))
+    except Exception:
+        return
+    score = int((new + 5 * new_def + 0.1 * revived)
+                * 3600.0 / (elapsed + 30.0))
+    _work_scores_load(db_path)
+    with _work_score_lock:
+        _work_scores[name] = score
+    try:
+        con = db_connect(db_path)
+        try:
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS db_meta ("
+                " key TEXT PRIMARY KEY, value TEXT)")
+            con.execute(
+                "INSERT OR REPLACE INTO db_meta(key, value)"
+                " VALUES (?, ?)", (f"work_score:{name}", str(score)))
+            con.commit()
+        finally:
+            con.close()
+    except Exception as exc:
+        print(f"work queue: could not save strategy score: {exc}",
+              file=sys.stderr, flush=True)
+    print(f"work queue: strategy {name} score={score} "
+          f"(new={new}, new25565={new_def}, revived={revived}, "
+          f"{elapsed:.1f}s)", flush=True)
+
+
 def _work_generate_discovery(db_path, rows, ports):
-    global _work_strategy_index
     try:
         import continuous
     except Exception:
@@ -523,8 +632,9 @@ def _work_generate_discovery(db_path, rows, ports):
              if n in continuous.STRATEGIES]
     if not names:
         return 0
-    name = names[_work_strategy_index % len(names)]
-    _work_strategy_index += 1
+    name, score = _work_pick_strategy(db_path)
+    if not name:
+        return 0
     try:
         ranges, scan_ports = continuous.STRATEGIES[name](rows, ports)
     except Exception:
@@ -540,11 +650,16 @@ def _work_generate_discovery(db_path, rows, ports):
                     added += 1
                 batch = []
                 if added >= WORK_DISCOVERY_BATCH:
-                    return added
-    if batch:
+                    break
+        if added >= WORK_DISCOVERY_BATCH:
+            break
+    if batch and added < WORK_DISCOVERY_BATCH:
         if _work_enqueue("discovery", batch, scan_ports,
                          strategy=name, priority=2):
             added += 1
+    if added:
+        print(f"work queue: discovery {name} score={score} "
+              f"items={added}", flush=True)
     return added
 
 
@@ -642,7 +757,7 @@ def claim_work(db_path, node, limit=32, max_ranges=None, max_probes=None):
         return claimed
 
 
-def complete_work(db_path, node, ids):
+def complete_work(db_path, node, ids, scores=None):
     done = []
     with _work_lock:
         now = _utcnow()
@@ -661,6 +776,13 @@ def complete_work(db_path, node, ids):
             _work_by_id.pop(item_id, None)
             _work_recent[key] = now + WORK_RECENT.get(item["kind"], 600)
             done.append((item["kind"], list(item["specs"])))
+    for report in scores or []:
+        if not isinstance(report, dict):
+            continue
+        _work_score_update(
+            db_path, report.get("strategy", ""),
+            report.get("new", 0), report.get("new_def", 0),
+            report.get("revived", 0), report.get("elapsed", 0))
     covered = []
     for kind, specs in done:
         if kind == "block":
@@ -2321,7 +2443,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             ids = raw_ids[:4096]
             if parsed.path == "/api/work/complete":
-                done = complete_work(self.server.db_path, node, ids)
+                raw_scores = payload.get("scores", [])
+                scores = raw_scores[:64] if isinstance(raw_scores, list) else []
+                done = complete_work(self.server.db_path, node, ids,
+                                     scores=scores)
                 self._send_json(200, {"ok": True, "completed": done})
             else:
                 released = release_work(node, ids)

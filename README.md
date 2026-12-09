@@ -563,20 +563,32 @@ mcscan.py --continuous
 The DB server generates work from the shared database and hands out
 in-memory queue items:
 
-- **block** items: one `/20` block around known servers;
+- **block** items: batches of up to 32 `/20` blocks around known servers;
 - **rescan** items: exact servers whose last-seen age makes them due;
-- **discovery** items: ranges from the server-side strategy rotation.
+- **discovery** items: ranges from the server-side scored strategy picker.
 
 A node claims a batch with a lease, scans those items, and reports them
 complete. If it crashes or stops, the lease expires and the items return to
-the queue. Because work items are whole ranges or exact hosts, two nodes do
-not scan the same oldest `/20` block at the same time.
+the queue. Claims are sized to roughly the node's `rate × scan_duration`
+probe budget, so a fast masscan node gets several minutes of work per claim.
 
 Queue generation follows the same coverage rules as local mode:
 - `/20` blocks use the shared `block_rescan` table and the six-hour cooldown;
 - completed slash16-style discovery work marks the covered `/20` blocks;
 - rescan work is generated from the shared `last_seen` values, not each
   node's local database.
+
+Discovery strategy selection uses the same scoring rule as local
+continuous mode:
+
+```text
+score = (new + 5×new_on_25565 + 0.1×revived) × 3600 / (elapsed + 30)
+```
+
+Clients report those counts when completing discovery work. The server keeps
+the latest score per strategy in `db_meta` (`work_score:*`), tries unknown
+strategies first, picks the best score most of the time, and mixes in a
+random strategy about 10% of the time.
 
 The ports used for server-generated discovery and block sweeps come from
 `dbserver.py --work-ports` (default `25565`).

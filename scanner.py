@@ -1891,11 +1891,13 @@ def netdb_work_claim(url, token, node, limit=32, max_ranges=None,
                           timeout=timeout)
 
 
-def netdb_work_complete(url, token, node, ids, timeout=None):
+def netdb_work_complete(url, token, node, ids, scores=None, timeout=None):
     """Mark claimed work items complete on the DB server."""
+    payload = {"node": node, "ids": list(ids)}
+    if scores:
+        payload["scores"] = list(scores)
     return _netdb_request((url or "").strip().rstrip("/") + "/api/work/complete",
-                          token, method="POST",
-                          payload={"node": node, "ids": list(ids)},
+                          token, method="POST", payload=payload,
                           timeout=timeout)
 
 

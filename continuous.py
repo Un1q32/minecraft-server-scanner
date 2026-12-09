@@ -1814,10 +1814,14 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                 ports = tuple(int(p) for p in (item.get("ports") or []))
                 if not item_id or not specs or not ports:
                     continue
-                if len(range_groups) >= WORK_RANGE_BATCH and ports not in range_groups:
+                kind = str(item.get("kind") or "")
+                strategy = str(item.get("strategy") or "-")
+                group_key = (ports, kind, strategy)
+                if (len(range_groups) >= WORK_RANGE_BATCH
+                        and group_key not in range_groups):
                     leftover.append(item_id)
                     continue
-                range_groups.setdefault(ports, []).append(item)
+                range_groups.setdefault(group_key, []).append(item)
             if leftover:
                 try:
                     scanner.netdb_work_release(url, token, node, leftover)
@@ -1825,7 +1829,8 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                                 f"item(s)")
                 except Exception:
                     pass
-            for ports_key, group in range_groups.items():
+            for group_key, group in range_groups.items():
+                ports_key, group_kind, group_strategy = group_key
                 specs = []
                 ids = []
                 kinds = {}
@@ -1870,7 +1875,18 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     batch_counts[key] += counts[key]
                 if ran and not stop_event.is_set():
                     try:
-                        scanner.netdb_work_complete(url, token, node, ids)
+                        score_reports = []
+                        if (group_kind == "discovery"
+                                and group_strategy not in ("", "-")):
+                            score_reports.append({
+                                "strategy": group_strategy,
+                                "new": counts["new"],
+                                "new_def": counts["new_def"],
+                                "revived": counts["revived"],
+                                "elapsed": elapsed,
+                            })
+                        scanner.netdb_work_complete(url, token, node, ids,
+                                                    scores=score_reports)
                         status.note(
                             f"  range batch: {len(results)} response(s), "
                             f"{elapsed:.1f}s, completed {len(ids)} item(s)")
