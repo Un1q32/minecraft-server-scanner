@@ -81,6 +81,7 @@ RESCAN_BLOCK_INLINE_MAX = 5000  # add block work below this many online due
 RESCAN_BLOCK_WIDE_BELOW = 100   # use the wide block limit below this
 RESCAN_BLOCK_CHUNK = 32         # blocks per time-boxed sweep
 RESCAN_PY_MAX = 100             # tiny port groups: ping directly, no masscan
+RESCAN_DIRECT_MAX = 25000       # high-res exact handshakes per round (memory)
 DEEP_PORT_LO = 1024
 DEEP_PORT_HI = 65535
 REVIVED_AFTER = 7 * 86400       # unseen this long -> a find is a "revival"
@@ -2481,13 +2482,19 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     # every sweep and its timeouts to finish.
                     for port, specs in sorted(
                             by_port.items(), key=lambda kv: -len(kv[1])):
-                        direct = (len(specs) <= RESCAN_PY_MAX
-                                  and _estimate_probes(specs, [port])
-                                  <= RESCAN_PY_MAX)
+                        direct = (high_res
+                                  or (len(specs) <= RESCAN_PY_MAX
+                                      and _estimate_probes(specs, [port])
+                                      <= RESCAN_PY_MAX))
                         if direct:
-                            for spec in specs:
+                            room = RESCAN_DIRECT_MAX - len(direct_targets)
+                            if room <= 0:
+                                break
+                            for spec in specs[:room]:
                                 direct_targets.append(f"{spec}:{port}")
                             direct_groups += 1
+                            if len(specs) > room:
+                                break
                         else:
                             sweep_groups.append((port, specs))
 
@@ -2499,9 +2506,14 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     # Masscan handshakes already use STATUS_WORKERS.  Keep
                     # the overlapping exact-target batch smaller so a slow
                     # node does not get two full handshake pools at once.
-                    direct_workers = max(1, min(
-                        scanner.STATUS_WORKERS, 32,
-                        max(4, scanner.STATUS_WORKERS // 4)))
+                    # High-res runs exact targets without a masscan sweep,
+                    # so it can use the full pool.
+                    if high_res:
+                        direct_workers = max(1, scanner.STATUS_WORKERS)
+                    else:
+                        direct_workers = max(1, min(
+                            scanner.STATUS_WORKERS, 32,
+                            max(4, scanner.STATUS_WORKERS // 4)))
 
                     def run_direct_targets():
                         class _DirectDeadline:

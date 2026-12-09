@@ -414,7 +414,10 @@ servers that currently have players online, then last pinged 2h-1d, 1-7d,
 7-30d, 30-365d, or over a year ago. `--high-res` (`--hi-res`) uses the same
 tiers but tightens the player tier from 10 minutes to 5 minutes and the
 recent tier from 2 hours to 30 minutes, giving active servers a
-high-resolution sighting history.
+high-resolution sighting history. High-res exact rescans use direct status
+handshakes (the Python backend) instead of masscan, so a missed SYN cannot
+be mistaken for an offline server; masscan is still used for the optional
+`/20` block fallback.
 
 Each server also has a local `last_rescanned` value in the
 `server_rescan(ip_port, last_rescanned)` side table. If fewer than 5,000
