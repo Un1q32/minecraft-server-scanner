@@ -448,7 +448,7 @@ into one masscan run without scanning a cartesian product of extra ports.
 The largest port group runs first.
 
 Offline servers are not starved. Every rescan round samples a bounded
-batch of offline candidates (10000 when online work is due, up to 40000 when
+batch of offline candidates (5000 when online work is due, up to 20000 when
 none is) and appends them to the normal online target list, at their exact
 IP without `/20` padding. Their handshakes run in the same sweep, so
 timeouts overlap instead of forming a second wait phase. The sample is
