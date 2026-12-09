@@ -568,6 +568,10 @@ in-memory queue items:
 - **rescan** items: exact servers whose last-seen age makes them due;
 - **discovery** items: ranges from the server-side scored strategy picker.
 
+`slash0` discovery work is handed out as random chunks across the whole
+IPv4 space rather than sequential ranges, so a small number of nodes still
+samples the entire space instead of repeatedly scanning the first `/8`s.
+
 A node claims a batch with a lease, scans those items, and reports them
 complete. If it crashes or stops, the lease expires and the items return to
 the queue. Claims are sized to roughly the node's `rate × scan_duration`

@@ -638,6 +638,28 @@ def _work_score_update(db_path, strategy, new, new_def, revived, elapsed):
           f"{elapsed:.1f}s)", flush=True)
 
 
+def _work_random_slash0_spec(ports):
+    """One random IPv4 chunk sized like ``_work_specs`` would split a /0.
+
+    Used for slash0 so the queue samples the whole address space instead of
+    handing out 0.0.0.0/0 in order (which always starts at the same /8s).
+    Returns None when the chunk is fully covered by exclude.conf.
+    """
+    max_hosts = max(1, WORK_ITEM_MAX_PROBES // max(1, len(ports or [25565])))
+    prefix = 0
+    while prefix < 32 and (1 << (32 - prefix)) > max_hosts:
+        prefix += 1
+    if prefix >= 32:
+        key = random.getrandbits(32)
+        spec = f"{ipaddress.IPv4Address(key)}/32"
+    else:
+        key = random.getrandbits(prefix)
+        spec = str(ipaddress.IPv4Network((key << (32 - prefix), prefix)))
+    # Partially excluded chunks are still queued; masscan gets --excludefile
+    # and the Python backend carves them before scanning.
+    return spec if _work_carve([spec]) else None
+
+
 def _work_generate_discovery(db_path, rows, ports):
     try:
         import continuous
@@ -662,6 +684,25 @@ def _work_generate_discovery(db_path, rows, ports):
                   f"after exclude.conf; skipping", flush=True)
         return 0
     added = 0
+    if name == "slash0":
+        # Hand out random chunks across the whole IPv4 space. Sequential
+        # /15 chunks always start in the same low /8s, so with only a few
+        # nodes the queue never reaches most of the address space before the
+        # strategy picker moves on.
+        attempts = 0
+        max_attempts = WORK_DISCOVERY_BATCH * 8
+        while added < WORK_DISCOVERY_BATCH and attempts < max_attempts:
+            attempts += 1
+            spec = _work_random_slash0_spec(scan_ports)
+            if spec is None:
+                continue
+            if _work_enqueue("discovery", [spec], scan_ports,
+                             strategy=name, priority=2):
+                added += 1
+        if added:
+            print(f"work queue: discovery {name} score={score} "
+                  f"items={added} (random chunks)", flush=True)
+        return added
     batch = []
     for spec in ranges:
         for chunk in _work_specs(spec, scan_ports):
