@@ -556,16 +556,18 @@ def _work_generate(db_path, ports):
                        if not item["lease_owner"])
         if unleased >= WORK_QUEUE_LOW:
             return
-        if now - _work_last_generate < WORK_GENERATE_EVERY:
+        if unleased > 0 and now - _work_last_generate < WORK_GENERATE_EVERY:
             return
     if not _work_generate_lock.acquire(blocking=False):
         return
     try:
         now = _utcnow()
         with _work_lock:
-            if (sum(1 for item in _work_items.values()
-                    if not item["lease_owner"]) >= WORK_QUEUE_LOW
-                    or now - _work_last_generate < WORK_GENERATE_EVERY):
+            unleased = sum(1 for item in _work_items.values()
+                           if not item["lease_owner"])
+            if (unleased >= WORK_QUEUE_LOW
+                    or (unleased > 0
+                        and now - _work_last_generate < WORK_GENERATE_EVERY)):
                 return
         rows = _work_rows(db_path)
         block_added = _work_generate_blocks(db_path, rows, ports)
