@@ -189,7 +189,7 @@ Multiple scanner clients can pool their finds through one central server:
 2. In every client's Servers tab, paste the server URL
    (e.g. `http://your-host:8777`) and the token into the Shared DB row,
    then press **Sync DB**. That is the whole setup. The same token is used
-   for automatic shard registration.
+   for shared work-queue claims.
 
 Notes are stored separately from the public server list in
 `<db>-notes.sqlite3` (override with `--notes-db`). They are only available
@@ -258,10 +258,10 @@ Traffic is plain HTTP by default so setup stays trivial. Enable HTTPS with
 `--tls-cert fullchain.pem --tls-key privkey.pem` (clients then use an
 `https://` URL), or run it behind Caddy/nginx/Tailscale.
 
-Continuous-mode clients also use the shared DB for automatic sharding:
-each node heartbeats `POST /api/continuous`, and the server returns its
-current 1-based index and the active node count. No other machine needs to
-be reconfigured when a scanner joins or leaves.
+Continuous-mode clients use the shared DB work queue: dbserver generates
+block, rescan, and discovery items from the shared database, and nodes claim
+leases for disjoint pieces. `--local-continuous` keeps scheduling entirely
+local.
 
 ## Requirements
 
@@ -308,9 +308,10 @@ creation, create it with CPython first.
     python mcscan.py --prune-activity        # drop >4-day sightings and thin dense points
     python mcscan.py --scan 1.0.0.0/8 AS13335  # scan, print hits live, then sync
     python mcscan.py --export out.csv        # dump the full local DB as CSV
-    python mcscan.py --continuous            # self-tuning forever scan
+    python mcscan.py --continuous            # shared work queue (needs netdb.json)
+    python mcscan.py --local-continuous      # standalone self-tuning forever scan
     python mcscan.py --whitelist-loop        # slowly fill blank whitelist rows
-    python mcscan.py --high-res              # rescan-focused, 5-minute player tier
+    python mcscan.py --high-res              # local rescan-focused, 5-minute player tier
     python mcscan.py --recheck-whitelist 1.2.3.4:25565  # probe whitelist status
     python mcscan.py --recheck-cracked 1.2.3.4:25565    # probe cracked/online mode
     python mcscan.py --rescan 1.2.3.4:25565  # re-ping, update local DB
@@ -359,7 +360,18 @@ empty, then continues with the normal incremental sync of both DBs.
 
 #### Continuous mode
 
-    python mcscan.py --continuous
+    python mcscan.py --continuous            # shared work queue (needs netdb.json)
+    python mcscan.py --local-continuous      # standalone local scheduler
+    python mcscan.py --high-res              # local rescan-focused mode
+
+`--continuous` now uses the shared DB work queue: dbserver generates
+block, rescan, and discovery work items, and nodes claim and complete them.
+`--local-continuous` is the fully standalone scheduler described below; it
+works with no server at all and can still sync results if `netdb.json` exists.
+`--high-res` is local-only rescan-focused mode.
+
+The rest of this section describes the **local** scheduler used by
+`--local-continuous` and `--high-res`.
 
 Runs forever and picks what to scan next from what has been paying off
 (matscan-inspired). Normal rounds run a discovery strategy; every
@@ -499,17 +511,15 @@ saved and a host that stays inconclusive is not retried for six hours.
 The batch is 100 servers per round and can be tuned with
 `--cracked-recheck N` (`0` disables it) or turned off entirely with
 `--no-cracked-recheck`. `--high-res`
-(`--hi-res`) is the rescan-focused variant: it implies continuous mode,
-uses `--rescan-every 1`, moves the player tier to 5 minutes and the recent
-tier to 30 minutes. The older tiers keep their normal cadence. It also
-re-pings only the exact known IPs instead of diluting port-25565 hosts into
-`/20` blocks. It does not register for automatic sharding, since
-rescan-only rounds do not use the discovery scan space; pass `--shard I/N`
-if you still want a fixed slice. `--force-block-rescan` forces up to 4,096
-`/20` blocks every rescan round, even when 5,000 or more exact rescans are
-due; blocks still use the six-hour coverage cooldown. The deep-port
-strategies need masscan and root; without them the Python
-backend skips rounds whose probe count exceeds its cap.
+(`--hi-res`) is the rescan-focused local variant: it implies
+`--local-continuous`, uses `--rescan-every 1`, moves the player tier to 5
+minutes and the recent tier to 30 minutes. The older tiers keep their normal
+cadence. It also re-pings only the exact known IPs instead of diluting
+port-25565 hosts into `/20` blocks. `--force-block-rescan` forces up to
+4,096 `/20` blocks every rescan round, even when 5,000 or more exact rescans
+are due; blocks still use the six-hour coverage cooldown. The deep-port
+strategies need masscan and root; without them the Python backend skips
+rounds whose probe count exceeds its cap.
 
 #### Whitelist filler loop
 
@@ -544,55 +554,50 @@ probes for testing. This is a separate process, so it can run alongside
 
 #### Running several machines
 
-Continuous mode is deterministic where it matters (ranges come from the
-DB, and the best-scoring strategy wins), so independent machines would
-otherwise overlap — especially at bootstrap, where every fresh DB picks
-`slash0` and sweeps the same address space.
+Use the shared work queue on every machine:
 
-With shared-DB credentials configured, sharding is automatic. Just run the
-same command on every machine:
+```bash
+mcscan.py --continuous
+```
 
-    mcscan.py --continuous
+The DB server generates work from the shared database and hands out
+in-memory queue items:
 
-Each node registers with the DB server on startup and heartbeats every 10
-seconds. The server keeps the active-node list, expires a node after 90
-seconds without a heartbeat, and returns a 1-based shard index plus the
-current node count. Nodes apply the latest index at the start of each round,
-so:
+- **block** items: one `/20` block around known servers;
+- **rescan** items: exact servers whose last-seen age makes them due;
+- **discovery** items: ranges from the server-side strategy rotation.
 
-- adding a machine needs no changes to the other machines;
-- stopping one machine lets the others renumber and take over its slice;
-- a clean Ctrl-C sends a leave request immediately, so the remaining nodes
-  rebalance on their next heartbeat instead of waiting for the 90 s timeout.
+A node claims a batch with a lease, scans those items, and reports them
+complete. If it crashes or stops, the lease expires and the items return to
+the queue. Because work items are whole ranges or exact hosts, two nodes do
+not scan the same oldest `/20` block at the same time.
 
-A slow or busy network (the Pi especially) can delay a heartbeat for many
-seconds. Heartbeats use a 20-second timeout, retry with a short backoff
-instead of sleeping a full interval, and rate-limit repeated timeout
-messages to once per five minutes. A node that has not completed a
-heartbeat for most of the server's TTL pauses at the next round boundary
-and waits for re-registration instead of scanning without a shard; on
-startup it refuses to begin a round until the first shard is assigned.
+Queue generation follows the same coverage rules as local mode:
+- `/20` blocks use the shared `block_rescan` table and the six-hour cooldown;
+- completed slash16-style discovery work marks the covered `/20` blocks;
+- rescan work is generated from the shared `last_seen` values, not each
+  node's local database.
 
-A machine that dies mid-round can leave its slice uncovered until that round
-ends, but the next round uses the updated shard map. The node id is stored
-in `continuous_node_id` next to `--state-file` (`--node-id ID` overrides it);
-keep that file per-machine rather than copying it around.
+The ports used for server-generated discovery and block sweeps come from
+`dbserver.py --work-ports` (default `25565`).
 
-Manual shards still work and override automatic mode:
+The shared queue is in memory on dbserver. Restarting dbserver drops pending
+work; nodes regenerate it on their next claim. Use `--node-id ID` to keep a
+stable identity per machine (the default is `continuous_node_id` next to
+`--state-file`).
 
-    mcscan.py --continuous --shard 1/3
-    mcscan.py --continuous --shard 2/3
-    mcscan.py --continuous --no-auto-shard
+If the DB server is unreachable, queue-mode nodes pause instead of silently
+falling back to local scheduling, which would duplicate work.
 
-masscan divides the space itself (`--shard I/N`), and all machines must
-shuffle from the same seed or their shards will drift into each other, so
-sharding passes a fixed `--seed` (`--scan-seed` to override; use the same
-value everywhere). The Python backend, which has no native sharding, takes
-every Nth expanded target instead. Strategy ties are also broken randomly
-per machine, so hosts with similar histories diversify over time.
+To run a standalone node with no shared scheduling, use:
 
-Do not mix manual and automatic machines in the same pool: manual nodes are
-not registered, so they can overlap the automatic slices.
+```bash
+mcscan.py --local-continuous
+```
+
+It uses the local strategy picker, rescan tiers, offline recovery, and `/20`
+block fallback described above. It can still sync results to a shared DB if
+`netdb.json` is configured; it just does not claim queue work.
 
 `exclude.conf` applies to every round, to both halves: strategy ranges and
 rescan targets are carved before any backend runs,

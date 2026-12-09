@@ -1878,24 +1878,29 @@ def _netdb_request(url, token, method="GET", payload=None, timeout=None,
         raise ConnectionError(f"HTTP {exc.code}{(': ' + detail) if detail else ''}")
 
 
-def netdb_continuous_heartbeat(url, token, node_id, timeout=None, leave=False):
-    """Tell the shared DB this node is in continuous mode; get its shard.
+def netdb_work_claim(url, token, node, limit=32, timeout=None):
+    """Claim shared continuous work items from the DB server."""
+    return _netdb_request((url or "").strip().rstrip("/") + "/api/work/claim",
+                          token, method="POST",
+                          payload={"node": node, "limit": int(limit)},
+                          timeout=timeout)
 
-    Uses the normal shared-DB token: anyone with write access is trusted.
-    Returns the server's JSON (``index`` and ``total``); indices are 1-based
-    and suitable directly for masscan's ``--shard I/N``. ``leave=True``
-    removes the node immediately on a clean shutdown instead of waiting for
-    expiry.
-    """
-    url = (url or "").strip().rstrip("/")
-    token = (token or "").strip()
-    if not url or not token:
-        raise ConnectionError("enter the shared-DB URL and token first")
-    payload = {"node": str(node_id or "").strip()}
-    if leave:
-        payload["leave"] = True
-    return _netdb_request(url + "/api/continuous", token, method="POST",
-                          payload=payload, timeout=timeout)
+
+def netdb_work_complete(url, token, node, ids, timeout=None):
+    """Mark claimed work items complete on the DB server."""
+    return _netdb_request((url or "").strip().rstrip("/") + "/api/work/complete",
+                          token, method="POST",
+                          payload={"node": node, "ids": list(ids)},
+                          timeout=timeout)
+
+
+def netdb_work_release(url, token, node, ids, timeout=None):
+    """Return unprocessed claimed work items to the DB server."""
+    return _netdb_request((url or "").strip().rstrip("/") + "/api/work/release",
+                          token, method="POST",
+                          payload={"node": node, "ids": list(ids)},
+                          timeout=timeout)
+
 
 def netdb_collect_dirty():
     """Rows needing upload (needs_sync=1). Returns (rows, watermark).

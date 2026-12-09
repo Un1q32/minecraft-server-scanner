@@ -316,6 +316,12 @@ public final class ServerDatabase {
 					if (object.type().equals("index") && "server_rescan".equals(object.table())) {
 						continue;
 					}
+					if (object.type().equals("table") && object.name().equals("block_rescan")) {
+						continue;
+					}
+					if (object.type().equals("index") && "block_rescan".equals(object.table())) {
+						continue;
+					}
 					if (object.type().equals("table") && object.name().equals("server_state")) {
 						// Shared DBs initialized from a scanner DB carry the
 						// scanner-only needs_sync flag. It does not affect the

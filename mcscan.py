@@ -25,8 +25,8 @@ separated -- e.g. "1.0.0.0/8, AS13335, mc.example.com".
   mcscan.py --export out.csv        dump the full local DB to CSV
   mcscan.py --prune-activity        drop >4-day sightings, thin dense points,
                                     then VACUUM to reclaim space
-  mcscan.py --continuous            self-tuning forever scan (matscan-style;
-                                    auto-shards against the shared DB)
+  mcscan.py --continuous            shared work-queue continuous scan
+  mcscan.py --local-continuous      standalone local continuous scan
   mcscan.py --whitelist-loop        slow forever whitelist filler for online
                                     DB servers with no whitelist verdict
   mcscan.py --high-res              rescan-focused continuous mode: rescan
@@ -997,19 +997,9 @@ def cmd_continuous(args):
     if getattr(args, "strategies", None):
         strategies = [s.strip() for s in args.strategies.split(",")
                       if s.strip()]
-    shard = None
-    if getattr(args, "shard", None):
-        try:
-            index_s, total_s = str(args.shard).split("/", 1)
-            index, total = int(index_s), int(total_s)
-        except Exception:
-            print(f"error: --shard must look like 1/3, got {args.shard!r}")
-            return 2
-        if not (1 <= index <= total <= 1_000_000):
-            print(f"error: --shard must satisfy 1 <= I <= N, got {args.shard!r}")
-            return 2
-        shard = (index, total)
     high_res = bool(getattr(args, "high_res", False))
+    local_mode = bool(getattr(args, "local_continuous", False)
+                      or high_res)
     rescan_every = getattr(args, "rescan_every", None)
     if high_res and rescan_every is None:
         rescan_every = 1
@@ -1020,6 +1010,20 @@ def cmd_continuous(args):
         cracked_batch = max(0, int(cracked_batch))
     cracked_recheck = (not getattr(args, "no_cracked_recheck", False)
                        and cracked_batch > 0)
+    if not local_mode:
+        return continuous.run_shared_queue(
+            rate=args.rate,
+            wait=args.wait,
+            scan_duration=getattr(args, "scan_duration", 300),
+            sync_every=getattr(args, "sync_every", 300),
+            state_path=getattr(args, "state_file", "strategies.json"),
+            backend=args.backend,
+            stop_event=_CLI_STOP,
+            max_rounds=getattr(args, "rounds", None),
+            node_id=getattr(args, "node_id", None),
+            cracked_recheck=cracked_recheck,
+            cracked_recheck_batch=cracked_batch,
+        )
     return continuous.run_continuous(
         rate=args.rate,
         wait=args.wait,
@@ -1036,13 +1040,7 @@ def cmd_continuous(args):
         cracked_recheck_batch=cracked_batch,
         stop_event=_CLI_STOP,
         max_rounds=getattr(args, "rounds", None),
-        shard=shard,
-        seed=getattr(args, "scan_seed", None),
         base_ports=_parse_ports(getattr(args, "ports", "25565")),
-        # High-res mode is rescan-only, so registering for a discovery
-        # shard would reserve scan space it never uses.
-        auto_shard=(not getattr(args, "no_auto_shard", False)
-                    and shard is None and not high_res),
         node_id=getattr(args, "node_id", None),
     )
 
@@ -1133,8 +1131,12 @@ def main(argv=None):
         help="write the full local DB to FILE as CSV")
     parser.add_argument(
         "--continuous", action="store_true",
-        help="run forever, picking scan strategies by their yield history "
-             "(matscan-style) and rescanning due servers")
+        help="run forever using the shared work queue from the configured "
+             "DB server; requires netdb.json URL/token")
+    parser.add_argument(
+        "--local-continuous", action="store_true",
+        help="run continuous mode entirely locally, with no shared work "
+             "queue; can still sync results if netdb.json is configured")
     parser.add_argument(
         "--whitelist-loop", "--whitelist-continuous", dest="whitelist_loop",
         action="store_true",
@@ -1150,10 +1152,10 @@ def main(argv=None):
              "per-account and global throttles)")
     parser.add_argument(
         "--high-res", "--hi-res", dest="high_res", action="store_true",
-        help="run the continuous loop in rescan-focused high-resolution "
-             "mode: rescan every round (like --rescan-every 1), revisit "
-             "players every 5 minutes and recent servers every 30 minutes. "
-             "Does not register for automatic sharding")
+        help="run the local continuous loop in rescan-focused "
+             "high-resolution mode: rescan every round (like "
+             "--rescan-every 1), revisit players every 5 minutes and recent "
+             "servers every 30 minutes")
     parser.add_argument(
         "--scan-duration", type=int, default=300, metavar="SECS",
         help="time box per scan round in --continuous (default: 300)")
@@ -1191,23 +1193,9 @@ def main(argv=None):
         help="--continuous: run up to 4096 /20 blocks every rescan round, "
              "even when exact server rescans are due")
     parser.add_argument(
-        "--shard", metavar="I/N", default=None,
-        help="--continuous: manual slice of the scan space (e.g. 1/3); "
-             "overrides automatic sharding. By default continuous nodes "
-             "register with the shared DB and are assigned shards "
-             "automatically")
-    parser.add_argument(
-        "--no-auto-shard", action="store_true",
-        help="--continuous: do not register with the shared DB for "
-             "automatic sharding (use --shard for a fixed slice)")
-    parser.add_argument(
         "--node-id", metavar="ID", default=None,
-        help="--continuous: stable id for automatic sharding; default is "
-             "stored in continuous_node_id next to --state-file")
-    parser.add_argument(
-        "--scan-seed", type=int, default=None, metavar="N",
-        help="--continuous sharding: masscan shuffle seed; all machines "
-             "must use the same value (default: a fixed constant)")
+        help="--continuous: stable node id for shared work claims; default "
+             "is stored in continuous_node_id next to --state-file")
     parser.add_argument(
         "--rounds", type=int, default=None, metavar="N",
         help="--continuous: stop after N rounds; --whitelist-loop: stop "
@@ -1234,6 +1222,7 @@ def main(argv=None):
 
     if not args.sync and args.targets is None and not args.export \
             and args.init_db is None and not args.continuous \
+            and not args.local_continuous \
             and not args.whitelist_loop \
             and not args.high_res \
             and args.import_prism is None \
@@ -1244,9 +1233,10 @@ def main(argv=None):
             and not args.dedupe and not args.prune_activity:
         parser.print_help()
         return 2
-    if args.whitelist_loop and (args.continuous or args.high_res):
+    if args.whitelist_loop and (args.continuous or args.high_res
+                                or args.local_continuous):
         print("error: --whitelist-loop cannot be combined with "
-              "--continuous/--high-res", flush=True)
+              "--continuous/--local-continuous/--high-res", flush=True)
         return 2
     install_signal_handlers()
     try:
@@ -1289,7 +1279,7 @@ def main(argv=None):
             rc = cmd_set_cracked(*args.set_cracked) or rc
         if args.rescan is not None:
             rc = cmd_rescan(args.rescan) or rc
-        if args.continuous or args.high_res:
+        if args.continuous or args.high_res or args.local_continuous:
             rc = cmd_continuous(args) or rc
         if args.whitelist_loop:
             rc = cmd_whitelist_loop(args) or rc

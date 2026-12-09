@@ -42,16 +42,10 @@ random-order sweep of a slice of the internet, not a full 4-billion-host
 sweep. The shared DB is synced on a cadence (``--sync-every``) so peers
 see new finds promptly.
 
-When shared-DB credentials exist, continuous nodes also auto-shard: each
-heartbeats ``/api/continuous`` every 10 seconds, and the DB server returns
-its 1-based index plus the current node count. Nodes are ordered by
-registration time, so adding one appends a shard without disturbing the
-others. A node expires after 90 seconds without a heartbeat, and a clean
-stop sends an explicit leave. Failed heartbeats retry with a short backoff
-(not after a full interval), repeated identical errors are rate-limited,
-and a node that loses its registration pauses at the next round boundary
-instead of scanning unsharded. The latest index is applied at the next
-round boundary. ``--shard I/N`` opts out and uses a fixed manual slice.
+When shared-DB credentials exist, ``--continuous`` uses the shared work
+queue: dbserver generates block, rescan, and discovery work from the shared
+database, and nodes claim leased, disjoint items. ``--local-continuous``
+runs the local strategy/rescan scheduler with no shared work claims.
 
 Discovery only: status pings, no logins. masscan is strongly recommended
 (the /32 strategies scan 63k ports per host); without it the module falls
@@ -1568,13 +1562,199 @@ def recheck_unknown_cracked(batch=DEFAULT_CRACKED_RECHECK_BATCH,
     return results
 
 
+WORK_POLL_SECONDS = 5.0
+WORK_CLAIM_LIMIT = 64
+WORK_RANGE_BATCH = 1
+
+
+def _work_queue_sync(url, token):
+    if not url or not token:
+        return
+    try:
+        summary = scanner.netdb_sync_once(
+            url, token, history_download=False, notes_download=False,
+            seen_names_download=False, online_names_download=False)
+    except Exception as exc:
+        print(f"  sync failed: {exc}")
+        return
+    print(f"  synced: uploaded={summary.get('uploaded', 0)} "
+          f"downloaded={summary.get('downloaded', 0)} "
+          f"history_uploaded={summary.get('history_uploaded', 0)}")
+
+
+def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
+                     sync_every=DEFAULT_SYNC_EVERY,
+                     state_path="strategies.json", backend="auto",
+                     stop_event=None, max_rounds=None, node_id=None,
+                     cracked_recheck=True,
+                     cracked_recheck_batch=DEFAULT_CRACKED_RECHECK_BATCH):
+    """Continuous mode using dbserver-generated shared work items."""
+    try:
+        cfg = scanner.netdb_load_config()
+        url = (cfg.get("url", "") or "").strip()
+        token = (cfg.get("token", "") or "").strip()
+    except Exception:
+        url = token = ""
+    if not url or not token:
+        print("error: shared work queue needs a netdb URL and token; "
+              "use --local-continuous for standalone mode", flush=True)
+        return 2
+    try:
+        node = load_node_id(state_path, node_id)
+    except Exception as exc:
+        print(f"error: {exc}")
+        return 2
+    stop_event = stop_event or threading.Event()
+    state = {"backend": backend}
+    cracked_attempted = {}
+    rounds = 0
+    last_sync = 0.0
+    print(f"shared work queue: node={node} scan_duration={scan_duration}s "
+          f"rate={rate}pps wait={wait}s backend={backend}", flush=True)
+    try:
+        while not stop_event.is_set():
+            try:
+                resp = scanner.netdb_work_claim(
+                    url, token, node, limit=WORK_CLAIM_LIMIT)
+            except Exception as exc:
+                print(f"  work claim failed: {exc}; retrying", flush=True)
+                if stop_event.wait(WORK_POLL_SECONDS):
+                    break
+                continue
+            items = (resp.get("items") or []) if isinstance(resp, dict) else []
+            if not items:
+                now = time.time()
+                if sync_every and (last_sync == 0.0
+                                   or now - last_sync >= sync_every):
+                    _work_queue_sync(url, token)
+                    last_sync = time.time()
+                if cracked_recheck and not stop_event.is_set():
+                    try:
+                        recheck_unknown_cracked(
+                            cracked_recheck_batch,
+                            attempted=cracked_attempted,
+                            stop_event=stop_event, log=print)
+                    except Exception as exc:
+                        print(f"  cracked recheck failed: {exc}")
+                if max_rounds and rounds >= max_rounds:
+                    break
+                if stop_event.wait(WORK_POLL_SECONDS):
+                    break
+                continue
+
+            rescan = {}
+            ranges = []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                kind = str(item.get("kind") or "")
+                specs = [str(s) for s in (item.get("specs") or [])]
+                ports = [int(p) for p in (item.get("ports") or [])]
+                if not specs or not ports:
+                    continue
+                if kind == "rescan" and len(ports) == 1:
+                    rescan.setdefault(ports[0], []).append((item, specs[0]))
+                else:
+                    ranges.append(item)
+            # Exact rescan items are cheap: group them by port and scan one
+            # masscan/Python batch, then complete the whole group.
+            for port, entries in rescan.items():
+                specs = [spec for _item, spec in entries]
+                ids = [int(item["id"]) for item, _spec in entries]
+                try:
+                    _results, ran = run_round(
+                        specs, [port], rate=rate, wait=wait,
+                        scan_duration=min(scan_duration, 60),
+                        stop_event=stop_event, backend=state["backend"],
+                        on_hit=None, log=print)
+                except Exception as exc:
+                    print(f"  rescan batch failed: {exc}")
+                    ran = False
+                if ran and not stop_event.is_set():
+                    try:
+                        scanner.netdb_work_complete(url, token, node, ids)
+                    except Exception as exc:
+                        print(f"  work complete failed: {exc}")
+                else:
+                    try:
+                        scanner.netdb_work_release(url, token, node, ids)
+                    except Exception:
+                        pass
+            # Range items (block/discovery) are scanned one at a time so a
+            # time-boxed sweep never silently completes a range it missed.
+            leftover = [int(item["id"]) for item in ranges[WORK_RANGE_BATCH:]
+                        if item.get("id")]
+            if leftover:
+                try:
+                    scanner.netdb_work_release(url, token, node, leftover)
+                except Exception:
+                    pass
+            for item in ranges[:WORK_RANGE_BATCH]:
+                item_id = int(item.get("id") or 0)
+                specs = [str(s) for s in (item.get("specs") or [])]
+                ports = [int(p) for p in (item.get("ports") or [])]
+                if not item_id or not specs or not ports:
+                    continue
+                kind = str(item.get("kind") or "")
+                print(f"  work {item_id} {kind}: {len(specs)} target(s) "
+                      f"on {','.join(str(p) for p in ports)} port(s)",
+                      flush=True)
+                try:
+                    results, ran = run_round(
+                        specs, ports, rate=rate, wait=wait,
+                        scan_duration=scan_duration,
+                        stop_event=stop_event, backend=state["backend"],
+                        on_hit=None, log=print)
+                except Exception as exc:
+                    print(f"  work {item_id} failed: {exc}")
+                    results, ran = [], False
+                if results:
+                    print(f"  work {item_id}: {len(results)} response(s)",
+                          flush=True)
+                if ran and not stop_event.is_set():
+                    try:
+                        scanner.netdb_work_complete(
+                            url, token, node, [item_id])
+                    except Exception as exc:
+                        print(f"  work complete failed: {exc}")
+                else:
+                    try:
+                        scanner.netdb_work_release(
+                            url, token, node, [item_id])
+                    except Exception:
+                        pass
+            rounds += 1
+            now = time.time()
+            if sync_every and (last_sync == 0.0
+                               or now - last_sync >= sync_every):
+                _work_queue_sync(url, token)
+                last_sync = now
+            if cracked_recheck and not stop_event.is_set():
+                try:
+                    recheck_unknown_cracked(
+                        cracked_recheck_batch,
+                        attempted=cracked_attempted,
+                        stop_event=stop_event, log=print)
+                except Exception as exc:
+                    print(f"  cracked recheck failed: {exc}")
+            if max_rounds and rounds >= max_rounds:
+                break
+    except KeyboardInterrupt:
+        print("\ninterrupted.")
+        stop_event.set()
+        return 130
+    print("\nshared work queue stopping; final sync...")
+    _work_queue_sync(url, token)
+    return 0
+
+
 def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                    sync_every=DEFAULT_SYNC_EVERY, state_path="strategies.json",
                    backend="auto", strategies=None, do_rescan=True,
                    rescan_every=None, high_res=False,
                    force_block_rescan=False,
-                   stop_event=None, max_rounds=None, shard=None, seed=None,
-                   base_ports=None, auto_shard=False, node_id=None,
+                   stop_event=None, max_rounds=None,
+                   base_ports=None, node_id=None,
                    cracked_recheck=True,
                    cracked_recheck_batch=DEFAULT_CRACKED_RECHECK_BATCH):
     """The forever loop. Returns a process exit code."""
@@ -1598,24 +1778,11 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
     except Exception:
         pass
 
-    shard_state = {"value": shard}
+    shard_state = {"value": None}
     shard_manager = None
-    if auto_shard and shard is None:
-        if url and token:
-            try:
-                shard_node = load_node_id(state_path, node_id)
-            except Exception as exc:
-                print(f"error: {exc}")
-                return 2
-            shard_manager = ShardManager(
-                url, token, shard_node, stop_event)
-        else:
-            print("auto-shard: no shared-DB URL/token; sharding disabled")
 
     picker = StrategyPicker(state_path, strategies)
-    shard_note = (f" shard={shard[0]}/{shard[1]}"
-                  f" seed={seed if seed is not None else scanner.DEFAULT_SHARD_SEED}"
-                  if shard else (" shard=auto" if shard_manager else ""))
+    shard_note = ""
     ports_note = ("" if base_ports == [25565]
                   else f" ports={','.join(str(p) for p in base_ports)}")
     rescan_note = (f"every {rescan_every} round(s)" if do_rescan else "off")
@@ -1683,7 +1850,7 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     scan_duration=duration or scan_duration,
                     stop_event=stop_event, backend=current,
                     on_hit=on_hit, log=_log, shard=shard_state["value"],
-                    seed=seed, offline_counts=offline_counts,
+                    offline_counts=offline_counts,
                     failed_targets=failed_targets)
                 return results, False, ran
             except (PermissionError, FileNotFoundError) as exc:
