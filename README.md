@@ -374,9 +374,9 @@ works with no server at all and can still sync results if `netdb.json` exists.
 `--high-res` is local-only rescan-focused mode.
 
 `--revive-offline` is a separate local loop that only rescans known offline
-servers, oldest first, in batches sized to the handshake pool (up to 25,000
-per round). It uses direct status handshakes by default (`--backend python`)
-so a masscan miss cannot keep a live server offline; pass `--backend
+servers, newest-sighting-first, in batches sized to the handshake pool (up to
+25,000 per round). It uses direct status handshakes by default (`--backend
+python`) so a masscan miss cannot keep a live server offline; pass `--backend
 masscan` for speed. It loops until stopped, starts a new pass when every
 offline server has been tried, and syncs to the shared DB when `netdb.json`
 is configured.

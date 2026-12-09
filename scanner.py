@@ -1288,9 +1288,10 @@ def query_server_db_rescan():
 
 
 def query_offline_servers():
-    """Known servers marked offline, oldest sighting first.
+    """Known servers marked offline, newest sighting first.
 
-    Used by the offline-revival loop; returns only the slim columns it needs.
+    Used by the offline-revival loop; recently seen servers are the most
+    likely to come back, so they are checked before long-dead rows.
     """
     _ensure_server_db()
     import sqlite3
@@ -1300,7 +1301,7 @@ def query_offline_servers():
             con.row_factory = sqlite3.Row
             return [dict(r) for r in con.execute(
                 "SELECT ip_port, port, online, last_seen FROM servers"
-                " WHERE online=0 ORDER BY last_seen ASC")]
+                " WHERE online=0 ORDER BY last_seen DESC")]
         finally:
             con.close()
 

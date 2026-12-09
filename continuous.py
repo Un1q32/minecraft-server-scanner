@@ -1146,7 +1146,8 @@ def run_offline_revival(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
     """Continuously rescan known offline servers to revive them.
 
     Unlike normal rescan rounds this ignores online servers entirely: it
-    walks the offline set oldest-first in bounded batches, so a large
+    walks the offline set newest-sighting-first in bounded batches, so
+    recently lost servers are retried before long-dead rows and a large
     stale/offline backlog cannot starve live rescans. A full pass clears
     the in-memory attempted set and starts over, so servers that stay
     offline are retried without blocking the rest of the set.
@@ -1198,7 +1199,9 @@ def run_offline_revival(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                 if stop_event.wait(OFFLINE_REVIVAL_POLL):
                     break
                 continue
-            pending.sort(key=lambda row: float(row.get("last_seen") or 0))
+            pending.sort(
+                key=lambda row: float(row.get("last_seen") or 0),
+                reverse=True)
             batch = pending[:batch_size]
             by_port = {}
             for row in batch:
