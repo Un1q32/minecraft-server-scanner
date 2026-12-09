@@ -450,7 +450,8 @@ def _work_generate_blocks(db_path, rows, ports):
     added = 0
     for start in range(0, len(ranges), WORK_BLOCK_GROUP):
         batch = ranges[start:start + WORK_BLOCK_GROUP]
-        if _work_enqueue("block", batch, ports, priority=0):
+        if _work_enqueue("block", batch, ports,
+                         strategy="slash20", priority=0):
             added += 1
     return added
 
