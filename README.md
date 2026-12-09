@@ -221,10 +221,7 @@ probe; ordinary re-sights never overwrite it.
 The server also records the number of servers currently marked online
 (`online != 0`) and the total server count in `server_online_history` once
 per hour. Change the interval with `--online-sample-every SECS` (0 disables);
-the web viewer's **Online / hour** tab graphs the raw samples with a dashed
-3-hour median trend. Use the **−**/**+** buttons or the mouse wheel to zoom
-vertically, **0** to zoom all the way out to a zero baseline, and **Fit** to
-return to the trend range.
+the web viewer's **Online / hour** tab graphs these samples.
 
 Incremental history delivery uses a small `history_changes` log. It is kept
 for six hours by default; change that with

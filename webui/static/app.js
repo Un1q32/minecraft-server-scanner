@@ -88,10 +88,6 @@ const onlineChart = document.getElementById("onlineChart");
 const onlineTip = document.getElementById("onlineTip");
 const onlineEmpty = document.getElementById("onlineEmpty");
 const onlineTitle = document.getElementById("onlineTitle");
-const onlineZoomIn = document.getElementById("onlineZoomIn");
-const onlineZoomOut = document.getElementById("onlineZoomOut");
-const onlineZoomZero = document.getElementById("onlineZoomZero");
-const onlineZoomFit = document.getElementById("onlineZoomFit");
 const versionsView = document.getElementById("versionsView");
 const versionsViewTab = document.getElementById("versionsViewTab");
 const versionChart = document.getElementById("versionChart");
@@ -135,7 +131,6 @@ let dailyGeom = null;
 let dailyRenderPending = false;
 let onlineData = null;
 let onlineGeom = null;
-let onlineZoom = null;
 let onlineRenderPending = false;
 let versionData = null;
 let versionGeom = null;
@@ -1459,29 +1454,6 @@ function buildOnlinePoints(points) {
   return Array.from(byTime.values()).sort((a, b) => a.t - b.t);
 }
 
-function medianValue(values) {
-  if (!values.length) {
-    return 0;
-  }
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2
-    ? sorted[mid]
-    : (sorted[mid - 1] + sorted[mid]) / 2;
-}
-
-function onlineTrend(points, window = 3) {
-  const half = Math.floor(window / 2);
-  return points.map((point, index) => {
-    const values = [];
-    for (let i = Math.max(0, index - half);
-         i <= Math.min(points.length - 1, index + half); i += 1) {
-      values.push(points[i].online);
-    }
-    return medianValue(values);
-  });
-}
-
 function drawOnlineChart() {
   const points = (onlineData && onlineData.points) || [];
   const hover = onlineGeom ? onlineGeom.hover : -1;
@@ -1502,36 +1474,14 @@ function drawOnlineChart() {
   const bottom = 30;
   const pw = Math.max(1, w - left - right);
   const ph = Math.max(1, h - top - bottom);
-  const trend = onlineTrend(points, 3);
-  let minTrend = Infinity;
-  let maxTrend = 0;
-  let rawMax = 0;
+  let minRaw = Infinity;
+  let maxRaw = 0;
   for (const point of points) {
-    rawMax = Math.max(rawMax, point.online);
+    minRaw = Math.min(minRaw, point.online);
+    maxRaw = Math.max(maxRaw, point.online);
   }
-  for (const value of trend) {
-    minTrend = Math.min(minTrend, value);
-    maxTrend = Math.max(maxTrend, value);
-  }
-  const trendSpan = Math.max(1, maxTrend - minTrend);
-  const pad = Math.max(100, Math.round(trendSpan * 0.05));
-  const autoRange = niceRange(Math.max(0, minTrend - pad), maxTrend + pad);
-  const fullRange = niceRange(0, Math.max(1, rawMax));
-  const fullMin = 0;
-  const fullMax = Math.max(1, fullRange.top);
-  let viewMin = autoRange.bottom;
-  let viewMax = autoRange.top;
-  if (onlineZoom) {
-    viewMin = Math.max(fullMin, Math.min(onlineZoom.min, fullMax - 1));
-    viewMax = Math.max(viewMin + 1, Math.min(onlineZoom.max, fullMax));
-  }
-  const gridRange = niceRange(viewMin, viewMax);
-  const valueMin = gridRange.bottom;
-  const valueMax = gridRange.top;
-  const steps = gridRange.steps;
-  if (onlineZoom) {
-    onlineZoom = { min: valueMin, max: valueMax };
-  }
+  const { bottom: valueMin, top: valueMax, steps } =
+    niceRange(minRaw, maxRaw);
   const valueSpan = Math.max(1, valueMax - valueMin);
   const mid = "rgba(128,128,128,0.4)";
 
@@ -1572,86 +1522,35 @@ function drawOnlineChart() {
   };
   const base = top + ph;
 
-  // Raw samples: a faint line, clipped to the plot area. Samples outside
-  // the robust trend range are drawn as edge markers instead of stretching
-  // the y-axis and flattening the rest of the graph.
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(left, top, pw, ph);
-  ctx.clip();
-  ctx.strokeStyle = CHART_COLORS[0];
-  ctx.globalAlpha = 0.85;
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  let rawStarted = false;
-  for (const point of points) {
-    if (point.online < valueMin || point.online > valueMax) {
-      rawStarted = false;
-      continue;
+  if (points.length > 1) {
+    ctx.beginPath();
+    ctx.moveTo(xAt(firstTime), base);
+    for (const point of points) {
+      ctx.lineTo(xAt(point.t), yAt(point.online));
     }
-    const x = xAt(point.t);
-    const y = yAt(point.online);
-    if (!rawStarted) {
-      ctx.moveTo(x, y);
-      rawStarted = true;
-    } else {
-      ctx.lineTo(x, y);
-    }
+    ctx.lineTo(xAt(lastTime), base);
+    ctx.closePath();
+    ctx.fillStyle = CHART_COLORS[0];
+    ctx.globalAlpha = 0.15;
+    ctx.fill();
+    ctx.globalAlpha = 1;
   }
-  ctx.stroke();
-  ctx.restore();
-  ctx.globalAlpha = 1;
 
-  // 3-hour median: a dashed trend line over the raw samples, so one bad
-  // hourly sample does not dominate the whole graph.
-  ctx.save();
   ctx.beginPath();
-  ctx.rect(left, top, pw, ph);
-  ctx.clip();
-  ctx.beginPath();
-  ctx.moveTo(xAt(points[0].t), yAt(trend[0]));
+  ctx.moveTo(xAt(points[0].t), yAt(points[0].online));
   for (let i = 1; i < points.length; i += 1) {
-    ctx.lineTo(xAt(points[i].t), yAt(trend[i]));
+    ctx.lineTo(xAt(points[i].t), yAt(points[i].online));
   }
-  ctx.strokeStyle = CHART_COLORS[2];
-  ctx.globalAlpha = 0.75;
-  ctx.lineWidth = 1.2;
-  ctx.setLineDash([4, 3]);
+  ctx.strokeStyle = CHART_COLORS[0];
+  ctx.lineWidth = 1.5;
   ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.restore();
-  ctx.globalAlpha = 1;
 
   if (points.length <= 300) {
-    for (let i = 0; i < points.length; i += 1) {
-      const point = points[i];
-      const x = xAt(point.t);
-      if (point.online < valueMin || point.online > valueMax) {
-        const offTop = point.online > valueMax;
-        const y = offTop ? top + 3 : base - 3;
-        ctx.fillStyle = CHART_COLORS[2];
-        ctx.globalAlpha = 0.85;
-        ctx.beginPath();
-        if (offTop) {
-          ctx.moveTo(x, y - 3);
-          ctx.lineTo(x - 3, y + 2);
-          ctx.lineTo(x + 3, y + 2);
-        } else {
-          ctx.moveTo(x, y + 3);
-          ctx.lineTo(x - 3, y - 2);
-          ctx.lineTo(x + 3, y - 2);
-        }
-        ctx.closePath();
-        ctx.fill();
-        ctx.globalAlpha = 1;
-      } else {
-        ctx.fillStyle = CHART_COLORS[0];
-        ctx.globalAlpha = 0.55;
-        ctx.beginPath();
-        ctx.arc(x, yAt(point.online), 1.4, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.globalAlpha = 1;
-      }
+    ctx.fillStyle = CHART_COLORS[0];
+    for (const point of points) {
+      ctx.beginPath();
+      ctx.arc(xAt(point.t), yAt(point.online), 1.5, 0, Math.PI * 2);
+      ctx.fill();
     }
   }
 
@@ -1666,17 +1565,10 @@ function drawOnlineChart() {
     ctx.lineTo(x, base);
     ctx.stroke();
     ctx.globalAlpha = 1;
-    ctx.fillStyle = CHART_COLORS[0];
+    ctx.fillStyle = CHART_COLORS[2];
     ctx.beginPath();
     ctx.arc(x, yAt(point.online), 3, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = CHART_COLORS[2];
-    ctx.globalAlpha = 0.8;
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.arc(x, yAt(trend[hover]), 2.5, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.globalAlpha = 1;
   }
 
   const tickCount = Math.max(2, Math.min(5, Math.floor(pw / 120) + 1));
@@ -1700,54 +1592,7 @@ function drawOnlineChart() {
   }
   ctx.globalAlpha = 1;
 
-  onlineGeom = {
-    left, top, pw, ph, t0, span, points, trend, hover,
-    valueMin, valueMax, fullMin, fullMax,
-  };
-}
-
-function zoomOnline(deltaY, clientY = null) {
-  if (!onlineGeom || !deltaY) {
-    return;
-  }
-  const { top, ph, valueMin, valueMax, fullMin, fullMax } = onlineGeom;
-  const span = Math.max(1, valueMax - valueMin);
-  const fullSpan = Math.max(1, fullMax - fullMin);
-  const steps = Math.max(0.1, Math.min(4, Math.abs(deltaY) / 120));
-  const factor = deltaY < 0 ? Math.pow(0.5, steps) : Math.pow(2.0, steps);
-  const minSpan = Math.min(fullSpan, Math.max(100, fullSpan / 100));
-  const newSpan = Math.max(minSpan, Math.min(fullSpan, span * factor));
-  const rect = onlineChart.getBoundingClientRect();
-  const y = clientY === null ? top + ph / 2 : clientY - rect.top;
-  const fraction = Math.max(0, Math.min(1, (y - top) / ph));
-  const anchor = valueMax - fraction * span;
-  let newMax = anchor + fraction * newSpan;
-  let newMin = anchor - (1 - fraction) * newSpan;
-  if (newMin < fullMin) {
-    newMax += fullMin - newMin;
-    newMin = fullMin;
-  }
-  if (newMax > fullMax) {
-    newMin -= newMax - fullMax;
-    newMax = fullMax;
-  }
-  newMin = Math.max(fullMin, newMin);
-  newMax = Math.min(fullMax, Math.max(newMin + 1, newMax));
-  onlineZoom = { min: newMin, max: newMax };
-  drawOnlineChart();
-}
-
-function resetOnlineZoom() {
-  onlineZoom = null;
-  drawOnlineChart();
-}
-
-function showOnlineZero() {
-  if (!onlineGeom) {
-    return;
-  }
-  onlineZoom = { min: 0, max: onlineGeom.fullMax };
-  drawOnlineChart();
+  onlineGeom = { left, top, pw, ph, t0, span, points, hover };
 }
 
 function scheduleOnlineRender() {
@@ -1792,13 +1637,9 @@ function showOnlineTip(index, clientX, clientY) {
     return;
   }
   const point = onlineGeom.points[index];
-  const trend = onlineGeom.trend && onlineGeom.trend[index];
   onlineTip.textContent =
     `${chartTime(point.t)} — ${point.online.toLocaleString()} online` +
-    (point.total ? ` of ${point.total.toLocaleString()}` : "") +
-    (trend !== undefined
-      ? ` · 3h trend ${Math.round(trend).toLocaleString()}`
-      : "");
+    (point.total ? ` of ${point.total.toLocaleString()}` : "");
   onlineTip.hidden = false;
   const rect = onlineChart.parentElement.getBoundingClientRect();
   const width = onlineTip.offsetWidth || 180;
@@ -1813,7 +1654,7 @@ function renderOnline() {
   if (!onlineData) {
     return;
   }
-  onlineTitle.textContent = "SERVERS ONLINE PER HOUR · 3H TREND";
+  onlineTitle.textContent = "SERVERS ONLINE PER HOUR";
   drawOnlineChart();
 }
 
@@ -2484,29 +2325,6 @@ onlineChart.addEventListener("mouseleave", () => {
     scheduleOnlineRender();
   }
 });
-
-onlineChart.addEventListener("wheel", (event) => {
-  event.preventDefault();
-  zoomOnline(event.deltaY, event.clientY);
-}, { passive: false });
-
-onlineChart.addEventListener("dblclick", (event) => {
-  event.preventDefault();
-  resetOnlineZoom();
-});
-
-if (onlineZoomIn) {
-  onlineZoomIn.addEventListener("click", () => zoomOnline(-120));
-}
-if (onlineZoomOut) {
-  onlineZoomOut.addEventListener("click", () => zoomOnline(120));
-}
-if (onlineZoomZero) {
-  onlineZoomZero.addEventListener("click", showOnlineZero);
-}
-if (onlineZoomFit) {
-  onlineZoomFit.addEventListener("click", resetOnlineZoom);
-}
 
 versionChart.addEventListener("mousemove", (event) => {
   if (!versionGeom) {
