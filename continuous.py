@@ -1609,21 +1609,34 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
     cracked_attempted = {}
     rounds = 0
     last_sync = 0.0
+    empty_waits = 0
+    last_wait_log = 0.0
     print(f"shared work queue: node={node} scan_duration={scan_duration}s "
           f"rate={rate}pps wait={wait}s backend={backend}", flush=True)
     try:
         while not stop_event.is_set():
             try:
                 resp = scanner.netdb_work_claim(
-                    url, token, node, limit=WORK_CLAIM_LIMIT)
+                    url, token, node, limit=WORK_CLAIM_LIMIT,
+                    max_ranges=WORK_RANGE_BATCH)
             except Exception as exc:
                 print(f"  work claim failed: {exc}; retrying", flush=True)
                 if stop_event.wait(WORK_POLL_SECONDS):
                     break
                 continue
             items = (resp.get("items") or []) if isinstance(resp, dict) else []
+            queue = (resp.get("queue") or {}) if isinstance(resp, dict) else {}
             if not items:
                 now = time.time()
+                empty_waits += 1
+                if empty_waits == 1 or now - last_wait_log >= 60.0:
+                    queued = queue.get("kinds") or {}
+                    kind_note = ", ".join(f"{k}={v}" for k, v in sorted(queued.items()))
+                    print(f"  no work queued: pending={queue.get('pending', 0)} "
+                          f"unleased={queue.get('unleased', 0)} "
+                          f"({kind_note or 'empty'}); waiting "
+                          f"{WORK_POLL_SECONDS:g}s", flush=True)
+                    last_wait_log = now
                 if sync_every and (last_sync == 0.0
                                    or now - last_sync >= sync_every):
                     _work_queue_sync(url, token)
@@ -1641,6 +1654,19 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                 if stop_event.wait(WORK_POLL_SECONDS):
                     break
                 continue
+            empty_waits = 0
+            by_kind = {}
+            for item in items:
+                kind = str(item.get("kind") or "")
+                by_kind[kind] = by_kind.get(kind, 0) + 1
+            kind_note = ", ".join(f"{count} {kind}"
+                                  for kind, count in sorted(by_kind.items()))
+            queued = queue.get("kinds") or {}
+            backlog = ", ".join(f"{k}={v}" for k, v in sorted(queued.items()))
+            print(f"  claimed {len(items)} item(s): {kind_note}; "
+                  f"queue pending={queue.get('pending', 0)} "
+                  f"unleased={queue.get('unleased', 0)}"
+                  f"{' (' + backlog + ')' if backlog else ''}", flush=True)
 
             rescan = {}
             ranges = []
@@ -1661,6 +1687,10 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
             for port, entries in rescan.items():
                 specs = [spec for _item, spec in entries]
                 ids = [int(item["id"]) for item, _spec in entries]
+                print(f"  rescan batch: {len(specs)} target(s) on port "
+                      f"{port} (ids {ids[:8]}"
+                      f"{'...' if len(ids) > 8 else ''})", flush=True)
+                started = time.perf_counter()
                 try:
                     _results, ran = run_round(
                         specs, [port], rate=rate, wait=wait,
@@ -1670,9 +1700,14 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                 except Exception as exc:
                     print(f"  rescan batch failed: {exc}")
                     ran = False
+                    _results = []
+                elapsed = time.perf_counter() - started
                 if ran and not stop_event.is_set():
                     try:
                         scanner.netdb_work_complete(url, token, node, ids)
+                        print(f"  rescan batch port {port}: "
+                              f"{len(_results)} response(s), {elapsed:.1f}s, "
+                              f"completed {len(ids)} item(s)", flush=True)
                     except Exception as exc:
                         print(f"  work complete failed: {exc}")
                 else:
@@ -1680,6 +1715,8 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                         scanner.netdb_work_release(url, token, node, ids)
                     except Exception:
                         pass
+                    print(f"  rescan batch port {port}: scan did not run, "
+                          f"released {len(ids)} item(s)", flush=True)
             # Range items (block/discovery) are scanned one at a time so a
             # time-boxed sweep never silently completes a range it missed.
             leftover = [int(item["id"]) for item in ranges[WORK_RANGE_BATCH:]
@@ -1687,6 +1724,8 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
             if leftover:
                 try:
                     scanner.netdb_work_release(url, token, node, leftover)
+                    print(f"  released {len(leftover)} unprocessed range "
+                          f"item(s)", flush=True)
                 except Exception:
                     pass
             for item in ranges[:WORK_RANGE_BATCH]:
@@ -1696,9 +1735,14 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                 if not item_id or not specs or not ports:
                     continue
                 kind = str(item.get("kind") or "")
-                print(f"  work {item_id} {kind}: {len(specs)} target(s) "
-                      f"on {','.join(str(p) for p in ports)} port(s)",
+                strategy = str(item.get("strategy") or "-")
+                priority = item.get("priority", "-")
+                print(f"  work {item_id} {kind} strategy={strategy} "
+                      f"priority={priority}: {len(specs)} target(s) "
+                      f"{specs[:4]}{'...' if len(specs) > 4 else ''} on "
+                      f"{','.join(str(p) for p in ports)} port(s)",
                       flush=True)
+                started = time.perf_counter()
                 try:
                     results, ran = run_round(
                         specs, ports, rate=rate, wait=wait,
@@ -1708,19 +1752,21 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                 except Exception as exc:
                     print(f"  work {item_id} failed: {exc}")
                     results, ran = [], False
-                if results:
-                    print(f"  work {item_id}: {len(results)} response(s)",
-                          flush=True)
+                elapsed = time.perf_counter() - started
                 if ran and not stop_event.is_set():
                     try:
                         scanner.netdb_work_complete(
                             url, token, node, [item_id])
+                        print(f"  work {item_id}: {len(results)} response(s), "
+                              f"{elapsed:.1f}s, completed", flush=True)
                     except Exception as exc:
                         print(f"  work complete failed: {exc}")
                 else:
                     try:
                         scanner.netdb_work_release(
                             url, token, node, [item_id])
+                        print(f"  work {item_id}: {elapsed:.1f}s, scan did "
+                              f"not run, released", flush=True)
                     except Exception:
                         pass
             rounds += 1

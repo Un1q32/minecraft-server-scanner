@@ -537,22 +537,45 @@ def _work_generate(db_path, ports):
                     or now - _work_last_generate < WORK_GENERATE_EVERY):
                 return
         rows = _work_rows(db_path)
-        _work_generate_blocks(db_path, rows, ports)
-        _work_generate_rescan(db_path, rows)
-        _work_generate_discovery(db_path, rows, ports)
+        block_added = _work_generate_blocks(db_path, rows, ports)
+        rescan_added = _work_generate_rescan(db_path, rows)
+        discovery_added = _work_generate_discovery(db_path, rows, ports)
         with _work_lock:
             _work_last_generate = _utcnow()
+            pending = len(_work_items)
+        if block_added or rescan_added or discovery_added:
+            print(f"work queue: generated {block_added} block, "
+                  f"{rescan_added} rescan, {discovery_added} discovery "
+                  f"item(s); pending={pending}", flush=True)
     finally:
         _work_generate_lock.release()
 
 
-def claim_work(db_path, node, limit=32):
+def work_stats():
+    with _work_lock:
+        unleased = 0
+        kinds = {}
+        for item in _work_items.values():
+            if not item["lease_owner"]:
+                unleased += 1
+            kind = item["kind"]
+            kinds[kind] = kinds.get(kind, 0) + 1
+        return {"pending": len(_work_items), "unleased": unleased,
+                "kinds": kinds}
+
+
+def claim_work(db_path, node, limit=32, max_ranges=None):
     try:
         _work_generate(db_path, _work_ports)
     except Exception as exc:
         print(f"work queue generation failed: {exc}", file=sys.stderr,
               flush=True)
     now = _utcnow()
+    try:
+        max_ranges = (None if max_ranges is None
+                      else max(0, min(int(max_ranges), 256)))
+    except Exception:
+        max_ranges = None
     with _work_lock:
         _work_clean_locked(now)
         candidates = [item for item in _work_items.values()
@@ -560,7 +583,15 @@ def claim_work(db_path, node, limit=32):
         candidates.sort(key=lambda item: (item["priority"],
                                           item["created"], item["id"]))
         claimed = []
-        for item in candidates[:max(1, min(int(limit or 1), 256))]:
+        range_count = 0
+        limit = max(1, min(int(limit or 1), 256))
+        for item in candidates:
+            if len(claimed) >= limit:
+                break
+            if max_ranges is not None and item["kind"] != "rescan":
+                if range_count >= max_ranges:
+                    continue
+                range_count += 1
             item["lease_owner"] = node
             item["lease_until"] = now + WORK_LEASE
             claimed.append(_work_public(item))
@@ -2216,12 +2247,20 @@ class Handler(BaseHTTPRequestHandler):
                     limit = int(payload.get("limit", 32) or 32)
                 except Exception:
                     limit = 32
+                raw_ranges = payload.get("max_ranges", None)
+                try:
+                    max_ranges = (None if raw_ranges is None
+                                  else int(raw_ranges))
+                except Exception:
+                    max_ranges = None
                 items = claim_work(self.server.db_path, node,
-                                   limit=max(1, min(limit, 256)))
+                                   limit=max(1, min(limit, 256)),
+                                   max_ranges=max_ranges)
                 self._send_json(200, {
                     "ok": True,
                     "items": items,
                     "lease": WORK_LEASE,
+                    "queue": work_stats(),
                     "now": _utcnow(),
                 })
                 return
