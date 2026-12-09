@@ -819,7 +819,7 @@ def run_minescan_backend(target_text, ports, stop_event):
     for ri, run in enumerate(runs):
         tag = f"run {ri + 1}/{len(runs)}: " if len(runs) > 1 else ""
         print(f"minescan {tag}{len(run['targets'])} target(s) on "
-              f"port(s) {','.join(str(p) for p in run['ports'])}...")
+              f"port(s) {scanner._format_port_spec(run['ports'])}...")
 
         def on_hit(hit, _lock=lock):
             try:

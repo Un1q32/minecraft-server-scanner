@@ -11506,7 +11506,7 @@ class NetworkScanTab(QtBaseMixin, QWidget):
                                 run_hosts = 0
                             say(f"minescan {tag}{len(run['targets'])} target(s) "
                                 f"(~{run_hosts:,} hosts, ~{run['estimate']:,} probes) on "
-                                f"port(s) {','.join(str(p) for p in run['ports'])}...")
+                                f"port(s) {_format_port_spec(run['ports'])}...")
                             try:
                                 _, note = run_minescan_streaming(
                                     run["targets"], run["ports"], rate=minescan_rate,

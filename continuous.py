@@ -1989,7 +1989,7 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     f"priority={min(priorities) if priorities else '-'}: "
                     f"{len(specs)} target(s) "
                     f"{specs[:6]}{'...' if len(specs) > 6 else ''} on "
-                    f"{','.join(str(p) for p in ports_key)} port(s)")
+                    f"{scanner._format_port_spec(ports_key)} port(s)")
                 on_hit, counts, _lock = make_on_hit()
                 started = time.perf_counter()
                 try:
@@ -2103,7 +2103,7 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
     picker = StrategyPicker(state_path, strategies)
     shard_note = ""
     ports_note = ("" if base_ports == [25565]
-                  else f" ports={','.join(str(p) for p in base_ports)}")
+                  else f" ports={scanner._format_port_spec(base_ports)}")
     rescan_note = (f"every {rescan_every} round(s)" if do_rescan else "off")
     if high_res and do_rescan:
         rescan_note += (f" high-res ({HIGH_RES_PLAYER_SPACING // 60}m player /"
