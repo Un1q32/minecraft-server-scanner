@@ -226,10 +226,10 @@ WORK_QUEUE_LOW = 200            # generate when fewer unleased items remain
 WORK_ROWS_TTL = 45.0            # cache the shared server snapshot
 WORK_RESCAN_BATCH = 800         # exact rescan items per generation pass
 WORK_OFFLINE_BATCH = 200        # offline recovery items per generation pass
-WORK_BLOCK_BATCH = 512          # /20 block items per generation pass
-WORK_BLOCK_GROUP = 16           # /20 blocks packed into one work item
+WORK_BLOCK_BATCH = 2048         # /20 block items per generation pass
+WORK_BLOCK_GROUP = 32           # /20 blocks packed into one work item
 WORK_DISCOVERY_BATCH = 256      # discovery items per generation pass
-WORK_DISCOVERY_GROUP = 8        # specs packed into one discovery item
+WORK_DISCOVERY_GROUP = 1        # specs packed into one discovery item
 WORK_ITEM_MAX_PROBES = 200000   # split larger ranges into multiple items
 WORK_RECENT = {
     "rescan": 10 * 60,
@@ -253,6 +253,23 @@ def _work_key(kind, specs, ports):
     return (kind, tuple(specs or ()), tuple(sorted(int(p) for p in ports)))
 
 
+def _work_probe_estimate(specs, ports):
+    nports = max(1, len(ports or ()))
+    total = 0
+    for spec in specs or ():
+        text = str(spec or "").strip()
+        if not text:
+            continue
+        if "/" in text:
+            try:
+                total += ipaddress.ip_network(text, strict=False).num_addresses
+                continue
+            except Exception:
+                pass
+        total += 1
+    return total * nports
+
+
 def _work_enqueue(kind, specs, ports, strategy="", priority=2):
     specs = [str(s) for s in (specs or []) if str(s).strip()]
     ports = [int(p) for p in (ports or [25565])]
@@ -273,6 +290,7 @@ def _work_enqueue(kind, specs, ports, strategy="", priority=2):
             "kind": kind,
             "specs": specs,
             "ports": ports,
+            "probes": _work_probe_estimate(specs, ports),
             "strategy": strategy,
             "priority": int(priority),
             "created": now,
@@ -304,6 +322,7 @@ def _work_public(item):
         "ports": list(item["ports"]),
         "strategy": item["strategy"],
         "priority": int(item["priority"]),
+        "probes": int(item.get("probes") or 0),
     }
 
 
@@ -575,7 +594,7 @@ def work_stats():
                 "kinds": kinds}
 
 
-def claim_work(db_path, node, limit=32, max_ranges=None):
+def claim_work(db_path, node, limit=32, max_ranges=None, max_probes=None):
     try:
         _work_generate(db_path, _work_ports)
     except Exception as exc:
@@ -584,9 +603,14 @@ def claim_work(db_path, node, limit=32, max_ranges=None):
     now = _utcnow()
     try:
         max_ranges = (None if max_ranges is None
-                      else max(0, min(int(max_ranges), 256)))
+                      else max(0, min(int(max_ranges), 4096)))
     except Exception:
         max_ranges = None
+    try:
+        max_probes = (None if max_probes is None
+                      else max(10000, min(int(max_probes), 50000000)))
+    except Exception:
+        max_probes = None
     with _work_lock:
         _work_clean_locked(now)
         candidates = [item for item in _work_items.values()
@@ -595,9 +619,14 @@ def claim_work(db_path, node, limit=32, max_ranges=None):
                                           item["created"], item["id"]))
         claimed = []
         range_count = 0
-        limit = max(1, min(int(limit or 1), 256))
+        total_probes = 0
+        limit = max(1, min(int(limit or 1), 4096))
         for item in candidates:
             if len(claimed) >= limit:
+                break
+            probes = int(item.get("probes") or 0)
+            if (max_probes is not None and claimed
+                    and total_probes + probes > max_probes):
                 break
             if max_ranges is not None and item["kind"] != "rescan":
                 if range_count >= max_ranges:
@@ -606,6 +635,7 @@ def claim_work(db_path, node, limit=32, max_ranges=None):
             item["lease_owner"] = node
             item["lease_until"] = now + WORK_LEASE
             claimed.append(_work_public(item))
+            total_probes += probes
         return claimed
 
 
@@ -2264,9 +2294,16 @@ class Handler(BaseHTTPRequestHandler):
                                   else int(raw_ranges))
                 except Exception:
                     max_ranges = None
+                raw_probes = payload.get("max_probes", None)
+                try:
+                    max_probes = (None if raw_probes is None
+                                  else int(raw_probes))
+                except Exception:
+                    max_probes = None
                 items = claim_work(self.server.db_path, node,
-                                   limit=max(1, min(limit, 256)),
-                                   max_ranges=max_ranges)
+                                   limit=max(1, min(limit, 4096)),
+                                   max_ranges=max_ranges,
+                                   max_probes=max_probes)
                 self._send_json(200, {
                     "ok": True,
                     "items": items,

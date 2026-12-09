@@ -1879,11 +1879,13 @@ def _netdb_request(url, token, method="GET", payload=None, timeout=None,
 
 
 def netdb_work_claim(url, token, node, limit=32, max_ranges=None,
-                     timeout=None):
+                     max_probes=None, timeout=None):
     """Claim shared continuous work items from the DB server."""
     payload = {"node": node, "limit": int(limit)}
     if max_ranges is not None:
         payload["max_ranges"] = int(max_ranges)
+    if max_probes is not None:
+        payload["max_probes"] = int(max_probes)
     return _netdb_request((url or "").strip().rstrip("/") + "/api/work/claim",
                           token, method="POST", payload=payload,
                           timeout=timeout)
