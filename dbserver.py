@@ -227,7 +227,9 @@ WORK_ROWS_TTL = 45.0            # cache the shared server snapshot
 WORK_RESCAN_BATCH = 800         # exact rescan items per generation pass
 WORK_OFFLINE_BATCH = 200        # offline recovery items per generation pass
 WORK_BLOCK_BATCH = 512          # /20 block items per generation pass
+WORK_BLOCK_GROUP = 16           # /20 blocks packed into one work item
 WORK_DISCOVERY_BATCH = 256      # discovery items per generation pass
+WORK_DISCOVERY_GROUP = 8        # specs packed into one discovery item
 WORK_ITEM_MAX_PROBES = 200000   # split larger ranges into multiple items
 WORK_RECENT = {
     "rescan": 10 * 60,
@@ -427,8 +429,9 @@ def _work_generate_blocks(db_path, rows, ports):
     ranges, _ports = continuous.strat_slash20_rescan(
         block_rows, ports, limit=WORK_BLOCK_BATCH)
     added = 0
-    for spec in ranges:
-        if _work_enqueue("block", [spec], ports, priority=0):
+    for start in range(0, len(ranges), WORK_BLOCK_GROUP):
+        batch = ranges[start:start + WORK_BLOCK_GROUP]
+        if _work_enqueue("block", batch, ports, priority=0):
             added += 1
     return added
 
@@ -507,13 +510,21 @@ def _work_generate_discovery(db_path, rows, ports):
     except Exception:
         return 0
     added = 0
+    batch = []
     for spec in ranges:
         for chunk in _work_specs(spec, scan_ports):
-            if _work_enqueue("discovery", [chunk], scan_ports,
-                             strategy=name, priority=2):
-                added += 1
-            if added >= WORK_DISCOVERY_BATCH:
-                return added
+            batch.append(chunk)
+            if len(batch) >= WORK_DISCOVERY_GROUP:
+                if _work_enqueue("discovery", batch, scan_ports,
+                                 strategy=name, priority=2):
+                    added += 1
+                batch = []
+                if added >= WORK_DISCOVERY_BATCH:
+                    return added
+    if batch:
+        if _work_enqueue("discovery", batch, scan_ports,
+                         strategy=name, priority=2):
+            added += 1
     return added
 
 

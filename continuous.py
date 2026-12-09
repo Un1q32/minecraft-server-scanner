@@ -1564,7 +1564,8 @@ def recheck_unknown_cracked(batch=DEFAULT_CRACKED_RECHECK_BATCH,
 
 WORK_POLL_SECONDS = 5.0
 WORK_CLAIM_LIMIT = 64
-WORK_RANGE_BATCH = 1
+WORK_RANGE_BATCH = 8
+WORK_CRACKED_EVERY = 60.0
 
 
 def _work_queue_sync(url, token):
@@ -1609,10 +1610,28 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
     cracked_attempted = {}
     rounds = 0
     last_sync = 0.0
+    last_cracked = 0.0
     empty_waits = 0
     last_wait_log = 0.0
     print(f"shared work queue: node={node} scan_duration={scan_duration}s "
           f"rate={rate}pps wait={wait}s backend={backend}", flush=True)
+
+    def maybe_cracked():
+        nonlocal last_cracked
+        if not cracked_recheck or stop_event.is_set():
+            return
+        now = time.time()
+        if now - last_cracked < WORK_CRACKED_EVERY:
+            return
+        last_cracked = now
+        try:
+            recheck_unknown_cracked(
+                cracked_recheck_batch,
+                attempted=cracked_attempted,
+                stop_event=stop_event, log=print)
+        except Exception as exc:
+            print(f"  cracked recheck failed: {exc}")
+
     try:
         while not stop_event.is_set():
             try:
@@ -1642,13 +1661,7 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     _work_queue_sync(url, token)
                     last_sync = time.time()
                 if cracked_recheck and not stop_event.is_set():
-                    try:
-                        recheck_unknown_cracked(
-                            cracked_recheck_batch,
-                            attempted=cracked_attempted,
-                            stop_event=stop_event, log=print)
-                    except Exception as exc:
-                        print(f"  cracked recheck failed: {exc}")
+                    maybe_cracked()
                 if max_rounds and rounds >= max_rounds:
                     break
                 if stop_event.wait(WORK_POLL_SECONDS):
@@ -1667,6 +1680,65 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                   f"queue pending={queue.get('pending', 0)} "
                   f"unleased={queue.get('unleased', 0)}"
                   f"{' (' + backlog + ')' if backlog else ''}", flush=True)
+
+            # Snapshot before this batch so each response can be classified in
+            # real time as new, updated, or revived.
+            before = {}
+            offline_before = set()
+            before_signatures = set()
+            signature_last_seen = {}
+            try:
+                snapshot = _known_rows(slim=True)
+                for row in snapshot:
+                    ip_port = str(row.get("ip_port") or "")
+                    if not ip_port:
+                        continue
+                    try:
+                        before[ip_port] = float(row.get("last_seen") or 0)
+                    except Exception:
+                        before[ip_port] = 0.0
+                    try:
+                        if int(row.get("online", 1) or 0) == 0:
+                            offline_before.add(ip_port)
+                    except Exception:
+                        pass
+                before_signatures, signature_last_seen = _signature_index(
+                    snapshot)
+            except Exception as exc:
+                print(f"  could not load pre-scan snapshot: {exc}",
+                      flush=True)
+
+            def make_on_hit():
+                counts = {"new": 0, "new_def": 0,
+                          "updated": 0, "revived": 0}
+                seen = set(before_signatures)
+                lock = threading.Lock()
+
+                def on_hit(result):
+                    with lock:
+                        kind = _classify_one(
+                            before, result,
+                            known_signatures=before_signatures,
+                            seen_signatures=seen,
+                            signature_last_seen=signature_last_seen,
+                            offline_before=offline_before)
+                        if kind is None:
+                            return
+                        counts[kind] += 1
+                        if kind == "new" and _port_of(
+                                result.get("ip", "")) == 25565:
+                            counts["new_def"] += 1
+                        label = {"new": "NEW", "updated": "UPD",
+                                 "revived": "REV"}.get(kind, kind.upper())
+                        line = scanner.format_result_line(
+                            result.get("ip", ""),
+                            result.get("motd", ""),
+                            result.get("players", 0),
+                            result.get("max_players", 0),
+                            result.get("version", ""))
+                        print(f"  {label} {line}", flush=True)
+
+                return on_hit, counts, lock
 
             rescan = {}
             ranges = []
@@ -1690,18 +1762,23 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                 print(f"  rescan batch: {len(specs)} target(s) on port "
                       f"{port} (ids {ids[:8]}"
                       f"{'...' if len(ids) > 8 else ''})", flush=True)
+                on_hit, counts, _lock = make_on_hit()
                 started = time.perf_counter()
                 try:
                     _results, ran = run_round(
                         specs, [port], rate=rate, wait=wait,
                         scan_duration=min(scan_duration, 60),
                         stop_event=stop_event, backend=state["backend"],
-                        on_hit=None, log=print)
+                        on_hit=on_hit, log=print)
                 except Exception as exc:
                     print(f"  rescan batch failed: {exc}")
                     ran = False
                     _results = []
                 elapsed = time.perf_counter() - started
+                print(f"  finds: {counts['new']} new "
+                      f"({counts['new_def']} on 25565), "
+                      f"{counts['updated']} updated, "
+                      f"{counts['revived']} revived", flush=True)
                 if ran and not stop_event.is_set():
                     try:
                         scanner.netdb_work_complete(url, token, node, ids)
@@ -1717,56 +1794,84 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                         pass
                     print(f"  rescan batch port {port}: scan did not run, "
                           f"released {len(ids)} item(s)", flush=True)
-            # Range items (block/discovery) are scanned one at a time so a
-            # time-boxed sweep never silently completes a range it missed.
-            leftover = [int(item["id"]) for item in ranges[WORK_RANGE_BATCH:]
-                        if item.get("id")]
+            # Batch all claimed range items with the same ports into one sweep.
+            range_groups = {}
+            leftover = []
+            for item in ranges:
+                item_id = int(item.get("id") or 0)
+                specs = [str(s) for s in (item.get("specs") or [])]
+                ports = tuple(int(p) for p in (item.get("ports") or []))
+                if not item_id or not specs or not ports:
+                    continue
+                if len(range_groups) >= WORK_RANGE_BATCH and ports not in range_groups:
+                    leftover.append(item_id)
+                    continue
+                range_groups.setdefault(ports, []).append(item)
             if leftover:
                 try:
                     scanner.netdb_work_release(url, token, node, leftover)
-                    print(f"  released {len(leftover)} unprocessed range "
+                    print(f"  released {len(leftover)} extra range "
                           f"item(s)", flush=True)
                 except Exception:
                     pass
-            for item in ranges[:WORK_RANGE_BATCH]:
-                item_id = int(item.get("id") or 0)
-                specs = [str(s) for s in (item.get("specs") or [])]
-                ports = [int(p) for p in (item.get("ports") or [])]
-                if not item_id or not specs or not ports:
+            for ports_key, group in range_groups.items():
+                specs = []
+                ids = []
+                kinds = {}
+                strategies = set()
+                priorities = []
+                for item in group:
+                    specs.extend(str(s) for s in (item.get("specs") or []))
+                    ids.append(int(item["id"]))
+                    kind = str(item.get("kind") or "")
+                    kinds[kind] = kinds.get(kind, 0) + 1
+                    strategy = str(item.get("strategy") or "-")
+                    strategies.add(strategy)
+                    try:
+                        priorities.append(int(item.get("priority") or 0))
+                    except Exception:
+                        pass
+                if not ids or not specs:
                     continue
-                kind = str(item.get("kind") or "")
-                strategy = str(item.get("strategy") or "-")
-                priority = item.get("priority", "-")
-                print(f"  work {item_id} {kind} strategy={strategy} "
-                      f"priority={priority}: {len(specs)} target(s) "
-                      f"{specs[:4]}{'...' if len(specs) > 4 else ''} on "
-                      f"{','.join(str(p) for p in ports)} port(s)",
+                kind_note = ", ".join(f"{count} {kind}"
+                                      for kind, count in sorted(kinds.items()))
+                strategy_note = ",".join(sorted(strategies))
+                print(f"  range batch: {len(ids)} item(s) "
+                      f"({kind_note}) strategy={strategy_note} "
+                      f"priority={min(priorities) if priorities else '-'}: "
+                      f"{len(specs)} target(s) "
+                      f"{specs[:6]}{'...' if len(specs) > 6 else ''} on "
+                      f"{','.join(str(p) for p in ports_key)} port(s)",
                       flush=True)
+                on_hit, counts, _lock = make_on_hit()
                 started = time.perf_counter()
                 try:
                     results, ran = run_round(
-                        specs, ports, rate=rate, wait=wait,
+                        specs, list(ports_key), rate=rate, wait=wait,
                         scan_duration=scan_duration,
                         stop_event=stop_event, backend=state["backend"],
-                        on_hit=None, log=print)
+                        on_hit=on_hit, log=print)
                 except Exception as exc:
-                    print(f"  work {item_id} failed: {exc}")
+                    print(f"  range batch failed: {exc}")
                     results, ran = [], False
                 elapsed = time.perf_counter() - started
+                print(f"  finds: {counts['new']} new "
+                      f"({counts['new_def']} on 25565), "
+                      f"{counts['updated']} updated, "
+                      f"{counts['revived']} revived", flush=True)
                 if ran and not stop_event.is_set():
                     try:
-                        scanner.netdb_work_complete(
-                            url, token, node, [item_id])
-                        print(f"  work {item_id}: {len(results)} response(s), "
-                              f"{elapsed:.1f}s, completed", flush=True)
+                        scanner.netdb_work_complete(url, token, node, ids)
+                        print(f"  range batch: {len(results)} response(s), "
+                              f"{elapsed:.1f}s, completed {len(ids)} "
+                              f"item(s)", flush=True)
                     except Exception as exc:
                         print(f"  work complete failed: {exc}")
                 else:
                     try:
-                        scanner.netdb_work_release(
-                            url, token, node, [item_id])
-                        print(f"  work {item_id}: {elapsed:.1f}s, scan did "
-                              f"not run, released", flush=True)
+                        scanner.netdb_work_release(url, token, node, ids)
+                        print(f"  range batch: {elapsed:.1f}s, scan did not "
+                              f"run, released {len(ids)} item(s)", flush=True)
                     except Exception:
                         pass
             rounds += 1
@@ -1775,14 +1880,7 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                                or now - last_sync >= sync_every):
                 _work_queue_sync(url, token)
                 last_sync = now
-            if cracked_recheck and not stop_event.is_set():
-                try:
-                    recheck_unknown_cracked(
-                        cracked_recheck_batch,
-                        attempted=cracked_attempted,
-                        stop_event=stop_event, log=print)
-                except Exception as exc:
-                    print(f"  cracked recheck failed: {exc}")
+            maybe_cracked()
             if max_rounds and rounds >= max_rounds:
                 break
     except KeyboardInterrupt:
