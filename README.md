@@ -577,6 +577,11 @@ Queue generation follows the same coverage rules as local mode:
 - completed slash16-style discovery work marks the covered `/20` blocks;
 - rescan work is generated from the shared `last_seen` values, not each
   node's local database.
+- `exclude.conf` is applied before enqueueing discovery ranges and exact
+  rescan targets. Use `dbserver.py --exclude-file PATH` if the server's
+  exclusion file is not in its working directory. A node with a different
+  local exclusion file still completes excluded items without scanning them,
+  so the queue does not loop on them.
 
 Discovery strategy selection uses the same scoring rule as local
 continuous mode:

@@ -258,6 +258,15 @@ def _work_key(kind, specs, ports):
     return (kind, tuple(specs or ()), tuple(sorted(int(p) for p in ports)))
 
 
+def _work_carve(specs):
+    """Apply the DB server's exclude.conf policy to generated work."""
+    try:
+        import continuous
+        return continuous._carve(specs)
+    except Exception:
+        return list(specs or [])
+
+
 def _work_probe_estimate(specs, ports):
     nports = max(1, len(ports or ()))
     total = 0
@@ -513,6 +522,8 @@ def _work_generate_rescan(db_path, rows):
                 port = int(port)
             except Exception:
                 continue
+            if not _work_carve([ip]):
+                continue
             if _work_enqueue("rescan", [ip], [port], priority=priority):
                 added += 1
     return added
@@ -638,6 +649,13 @@ def _work_generate_discovery(db_path, rows, ports):
     try:
         ranges, scan_ports = continuous.STRATEGIES[name](rows, ports)
     except Exception:
+        return 0
+    raw_ranges = ranges
+    ranges = _work_carve(ranges)
+    if not ranges:
+        if raw_ranges:
+            print(f"work queue: discovery {name} has no allowed ranges "
+                  f"after exclude.conf; skipping", flush=True)
         return 0
     added = 0
     batch = []
@@ -2838,10 +2856,19 @@ def main(argv=None):
     ap.add_argument("--work-ports", default="25565", metavar="LIST",
                     help="comma-separated ports for server-generated shared "
                          "work-queue discovery/block sweeps (default: 25565)")
+    ap.add_argument("--exclude-file", default="exclude.conf", metavar="PATH",
+                    help="exclude ranges removed from server-generated "
+                         "discovery/rescan work (default: exclude.conf)")
     args = ap.parse_args(argv)
     global _history_change_retention_seconds, _work_ports
     _history_change_retention_seconds = max(
         0.25, float(args.history_change_retention)) * 3600
+    try:
+        import scanner as _scanner
+        _scanner.set_exclude_file(args.exclude_file)
+    except Exception as exc:
+        print(f"warning: could not configure exclude file: {exc}",
+              file=sys.stderr, flush=True)
     try:
         _work_ports = [int(p) for p in str(args.work_ports).split(",")
                        if 1 <= int(p) <= 65535] or [25565]

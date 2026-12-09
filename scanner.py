@@ -7256,6 +7256,14 @@ _EXCLUDE_CACHE = {"key": None, "nets": [], "starts": [], "intervals": [],
                   "entries": 0}
 
 
+def set_exclude_file(path):
+    """Point exclude.conf parsing at another file and clear its cache."""
+    global EXCLUDE_FILE, _EXCLUDE_CACHE
+    EXCLUDE_FILE = str(path or "exclude.conf")
+    _EXCLUDE_CACHE = {"key": None, "nets": [], "starts": [], "intervals": [],
+                      "entries": 0}
+
+
 def _normalize_short_cidr(token):
     """'165.160/16' -> '165.160.0.0/16'. None when not short-CIDR-shaped."""
     try:
