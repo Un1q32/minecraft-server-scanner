@@ -742,12 +742,6 @@ def _carve(ranges):
     return list(dict.fromkeys(s for s in out if s))
 
 
-def _all_excluded_error(exc):
-    text = str(exc or "").lower()
-    return ("target ip address list empty" in text
-            or "all addresses were removed by exclusion" in text)
-
-
 def _estimate_probes(ranges, ports):
     try:
         hosts = sum(scanner._masscan_count_hosts(r, cap=None)
@@ -1780,17 +1774,6 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                 status.note(f"  rescan batch: {len(specs)} target(s) on port "
                             f"{port} (ids {ids[:8]}"
                             f"{'...' if len(ids) > 8 else ''})")
-                carved = _carve(specs)
-                if not carved:
-                    status.note(
-                        f"  rescan batch: all {len(ids)} target(s) excluded; "
-                        f"completing without a scan")
-                    try:
-                        scanner.netdb_work_complete(url, token, node, ids)
-                    except Exception as exc:
-                        status.note(f"  work complete failed: {exc}")
-                    continue
-                specs = carved
                 on_hit, counts, _lock = make_on_hit()
                 started = time.perf_counter()
                 try:
@@ -1800,16 +1783,6 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                         stop_event=stop_event, backend=state["backend"],
                         on_hit=on_hit, log=status.note)
                 except Exception as exc:
-                    if _all_excluded_error(exc):
-                        status.note(
-                            f"  rescan batch: all targets excluded by "
-                            f"masscan; completing {len(ids)} item(s)")
-                        try:
-                            scanner.netdb_work_complete(url, token, node, ids)
-                        except Exception as complete_exc:
-                            status.note(f"  work complete failed: "
-                                        f"{complete_exc}")
-                        continue
                     status.note(f"  rescan batch failed: {exc}")
                     ran = False
                     _results = []
@@ -1886,17 +1859,6 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     f"{len(specs)} target(s) "
                     f"{specs[:6]}{'...' if len(specs) > 6 else ''} on "
                     f"{','.join(str(p) for p in ports_key)} port(s)")
-                carved = _carve(specs)
-                if not carved:
-                    status.note(
-                        f"  range batch: all {len(ids)} item(s) excluded; "
-                        f"completing without a scan")
-                    try:
-                        scanner.netdb_work_complete(url, token, node, ids)
-                    except Exception as exc:
-                        status.note(f"  work complete failed: {exc}")
-                    continue
-                specs = carved
                 on_hit, counts, _lock = make_on_hit()
                 started = time.perf_counter()
                 try:
@@ -1906,16 +1868,6 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                         stop_event=stop_event, backend=state["backend"],
                         on_hit=on_hit, log=status.note)
                 except Exception as exc:
-                    if _all_excluded_error(exc):
-                        status.note(
-                            f"  range batch: all targets excluded by "
-                            f"masscan; completing {len(ids)} item(s)")
-                        try:
-                            scanner.netdb_work_complete(url, token, node, ids)
-                        except Exception as complete_exc:
-                            status.note(f"  work complete failed: "
-                                        f"{complete_exc}")
-                        continue
                     status.note(f"  range batch failed: {exc}")
                     results, ran = [], False
                 elapsed = time.perf_counter() - started
