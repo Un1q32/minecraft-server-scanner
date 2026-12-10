@@ -1959,6 +1959,7 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
             status.start(f"shared queue batch ({len(items)} item(s))")
             batch_counts = {"new": 0, "new_def": 0,
                             "updated": 0, "revived": 0}
+            verify_failed = []
 
             # Snapshot before this batch so each response can be classified in
             # real time as new, updated, or revived.  RAMDB mode has no local
@@ -2049,15 +2050,15 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                         scan_duration=min(scan_duration, 60),
                         stop_event=stop_event, backend=state["backend"],
                         on_hit=on_hit, log=status.note,
-                        failed_targets=failed if ramdb else None,
+                        failed_targets=failed,
                         persist=not ramdb)
                 except Exception as exc:
                     status.note(f"  rescan batch failed: {exc}")
                     ran = False
                     _results = []
                 elapsed = time.perf_counter() - started
-                if ramdb:
-                    ram_failures.update(failed)
+                if failed:
+                    verify_failed.extend(failed)
                 store_ram(_results, "", "rescan", elapsed)
                 for key in batch_counts:
                     batch_counts[key] += counts[key]
@@ -2133,17 +2134,21 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     f"{scanner._format_port_spec(ports_key)} port(s)")
                 on_hit, counts, _lock = make_on_hit()
                 started = time.perf_counter()
+                failed = []
                 try:
                     results, ran = run_round(
                         specs, list(ports_key), rate=rate, wait=wait,
                         scan_duration=scan_duration,
                         stop_event=stop_event, backend=state["backend"],
                         on_hit=on_hit, log=status.note,
+                        failed_targets=failed if not ramdb else None,
                         persist=not ramdb)
                 except Exception as exc:
                     status.note(f"  range batch failed: {exc}")
                     results, ran = [], False
                 elapsed = time.perf_counter() - started
+                if failed:
+                    verify_failed.extend(failed)
                 store_ram(results, group_strategy, group_kind, elapsed)
                 for key in batch_counts:
                     batch_counts[key] += counts[key]
@@ -2174,6 +2179,63 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                             f"run, released {len(ids)} item(s)")
                     except Exception:
                         pass
+            verify_targets = []
+            seen_verify = set()
+            for ip in verify_failed:
+                ip = str(ip or "").strip()
+                if not ip or ip in seen_verify:
+                    continue
+                seen_verify.add(ip)
+                if not ramdb:
+                    if ip not in before or ip in offline_before:
+                        continue
+                verify_targets.append(ip)
+            verify_targets = verify_targets[:MISSING_VERIFY_MAX]
+            if verify_targets and not stop_event.is_set():
+                verify_budget = max(30.0, min(float(scan_duration), 120.0))
+                verify_deadline = time.monotonic() + verify_budget
+
+                class _VerifyDeadline:
+                    def is_set(self):
+                        return (stop_event.is_set()
+                                or time.monotonic() >= verify_deadline)
+
+                status.note(f"  rechecking {len(verify_targets)} failed "
+                            f"target(s) directly...")
+                recheck_failed = []
+                recheck_on_hit, recheck_counts, _recheck_lock = make_on_hit()
+                try:
+                    recheck_results, _ = scanner.scan_servers_gui(
+                        verify_targets,
+                        on_result=(lambda r, _line:
+                                   recheck_on_hit(r) if r else None),
+                        stop_event=_VerifyDeadline(),
+                        record_results=not ramdb,
+                        record_failures=False,
+                        workers=max(1, scanner.STATUS_WORKERS // 4),
+                        timeout=scanner.STATUS_TIMEOUT * 2,
+                        failed_targets=recheck_failed)
+                except Exception as exc:
+                    status.note(f"  recheck failed: {exc}")
+                    recheck_results = []
+                for key in batch_counts:
+                    batch_counts[key] += recheck_counts[key]
+                if ramdb:
+                    if recheck_failed:
+                        ram_failures.update(recheck_failed)
+                    if recheck_results:
+                        store_ram(recheck_results, "", "rescan", 0.0)
+                elif recheck_failed:
+                    try:
+                        marked = scanner.record_server_failures(recheck_failed)
+                        if marked:
+                            status.note(
+                                f"  marked {marked} target(s) offline "
+                                f"after direct recheck")
+                    except Exception as exc:
+                        status.note(f"  could not mark recheck failures: {exc}")
+                status.note(f"  recheck: {len(recheck_results)} responded, "
+                            f"{len(recheck_failed)} still failed")
             status.stop()
             if ramdb:
                 print(f"  ramdb: {len(ram_findings)} finding(s) buffered",
