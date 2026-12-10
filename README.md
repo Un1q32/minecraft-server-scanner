@@ -403,6 +403,10 @@ Normal rounds choose one strategy, weighted by history:
 | `slash32b` | known IPs (last 365 days) on every port 1024-65535 |
 | `slash32c` | IPs hosting ≥ 8 servers, on every port 1024-65535 |
 
+Prefix and IP lists for these strategies are shuffled each round, so a
+time-boxed scan or a small shared queue does not keep hitting the same low
+addresses.
+
 After each normal round the strategy is scored as new servers per hour,
 `(new + 5×new_on_25565 + 0.1×revived) × 3600 / (seconds + 30)` — finds on
 the default port count 5× (they last longer), a server unseen for a week

@@ -240,12 +240,17 @@ def _active(rows, max_age):
 
 
 def _prefixes_to_cidrs(groups, prefix_len):
-    """{(a,b): ips} -> ['a.b.0.0/16', ...] (sorted for stable logs)."""
+    """{(a,b): ips} -> ['a.b.0.0/16', ...] in random order.
+
+    Time-boxed rounds and the shared queue only take the first N entries, so
+    a sorted list would always rescan the same low prefixes.
+    """
     out = []
     for key in groups:
         parts = list(key) + [0] * (4 - len(key))
         out.append(".".join(str(p) for p in parts) + f"/{prefix_len}")
-    return sorted(out)
+    random.shuffle(out)
+    return out
 
 
 # --- scan strategies ------------------------------------------------------
@@ -362,7 +367,9 @@ def _known_ips(rows, max_age):
             seen.add(ipaddress.IPv4Address(_host_of(row.get("ip_port", ""))))
         except Exception:
             continue
-    return [str(ip) for ip in sorted(seen)]
+    ips = [str(ip) for ip in seen]
+    random.shuffle(ips)
+    return ips
 
 
 def strat_slash32a(rows, _base_ports=None):
@@ -382,8 +389,9 @@ def strat_slash32c(rows, _base_ports=None):
         except Exception:
             continue
         counts[ip] = counts.get(ip, 0) + 1
-    ips = [str(ip) for ip, n in sorted(counts.items())
+    ips = [str(ip) for ip, n in counts.items()
            if n >= DENSE_IP_SERVERS]
+    random.shuffle(ips)
     return (ips, _dead_ports())
 
 
