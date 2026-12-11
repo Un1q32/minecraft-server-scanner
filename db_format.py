@@ -646,14 +646,16 @@ def prune_history(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SEC
 
 PLACEHOLDER_MOTD = "server not found for the given address"
 PLACEHOLDER_PAY = "pay for the server on"
-PLACEHOLDER_MOTD_MARKERS = (PLACEHOLDER_MOTD, "antybot", PLACEHOLDER_PAY)
+PLACEHOLDER_DOMAIN = "use the server domain to connect"
+PLACEHOLDER_MOTD_MARKERS = (
+    PLACEHOLDER_MOTD, "antybot", PLACEHOLDER_PAY, PLACEHOLDER_DOMAIN)
 
 
 def is_placeholder_server(motd, version=None, max_players=None):
     """True for hosting-provider placeholder pages that are not servers.
 
-    Craftserve answers unknown hostnames with a fake status response instead
-    of failing the connection.  Its MOTDs are distinctive and everything
+    Some hosts answer unknown hostnames with a fake status response instead
+    of failing the connection.  Their MOTDs are distinctive and everything
     else is placeholder data, so they must never be stored as discoveries.
     """
     text = str(motd or "").strip().lower()
@@ -669,6 +671,8 @@ def is_placeholder_server(motd, version=None, max_players=None):
     if "antybot" in text and ("csrv.gg" in text or "verify yourself" in text):
         return True
     if PLACEHOLDER_PAY in text and "craftserve.com" in text:
+        return True
+    if "unknown server" in text and PLACEHOLDER_DOMAIN in text:
         return True
     return False
 
