@@ -645,7 +645,8 @@ def prune_history(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SEC
 
 
 PLACEHOLDER_MOTD = "server not found for the given address"
-PLACEHOLDER_MOTD_MARKERS = (PLACEHOLDER_MOTD, "antybot")
+PLACEHOLDER_PAY = "pay for the server on"
+PLACEHOLDER_MOTD_MARKERS = (PLACEHOLDER_MOTD, "antybot", PLACEHOLDER_PAY)
 
 
 def is_placeholder_server(motd, version=None, max_players=None):
@@ -666,6 +667,8 @@ def is_placeholder_server(motd, version=None, max_players=None):
         ver = str(version or "").strip().lower()
         return maximum <= 1 and ver in ("???", "?", "")
     if "antybot" in text and ("csrv.gg" in text or "verify yourself" in text):
+        return True
+    if PLACEHOLDER_PAY in text and "craftserve.com" in text:
         return True
     return False
 

@@ -1044,9 +1044,9 @@ return time.
 that are closer than the rescan resolution (5 minutes for sightings with
 players, 30 minutes for empty ones), then vacuums the file. The same prune
 also deletes hosting-provider placeholder rows such as craftserve's
-"Server not found for the given address" and "AntyBot! Verify yourself"
-pages, and those responses are rejected on ingest so they are not re-added.
-The shared
+"Server not found for the given address", "AntyBot! Verify yourself", and
+"Pay for the server" pages, and those responses are rejected on ingest so
+they are not re-added. The shared
 server applies the same policy to uploads: it drops sightings older than
 4 days and rejects new points that would be denser than 5/30 minutes, so
 old or overly detailed history cannot be reintroduced by client syncs.
