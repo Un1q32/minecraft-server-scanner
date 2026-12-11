@@ -645,35 +645,42 @@ def prune_history(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SEC
 
 
 PLACEHOLDER_MOTD = "server not found for the given address"
+PLACEHOLDER_MOTD_MARKERS = (PLACEHOLDER_MOTD, "antybot")
 
 
 def is_placeholder_server(motd, version=None, max_players=None):
     """True for hosting-provider placeholder pages that are not servers.
 
     Craftserve answers unknown hostnames with a fake status response instead
-    of failing the connection.  Its MOTD is distinctive and everything else
-    is placeholder data, so it must never be stored as a discovered server.
+    of failing the connection.  Its MOTDs are distinctive and everything
+    else is placeholder data, so they must never be stored as discoveries.
     """
     text = str(motd or "").strip().lower()
-    if PLACEHOLDER_MOTD not in text:
-        return False
-    if "craftserve.com" in text or "craftserve" in text:
+    if PLACEHOLDER_MOTD in text:
+        if "craftserve.com" in text or "craftserve" in text:
+            return True
+        try:
+            maximum = int(max_players or 0)
+        except Exception:
+            maximum = 0
+        ver = str(version or "").strip().lower()
+        return maximum <= 1 and ver in ("???", "?", "")
+    if "antybot" in text and ("csrv.gg" in text or "verify yourself" in text):
         return True
-    try:
-        maximum = int(max_players or 0)
-    except Exception:
-        maximum = 0
-    ver = str(version or "").strip().lower()
-    return maximum <= 1 and ver in ("???", "?", "")
+    return False
 
 
 def remove_placeholder_servers(con: sqlite3.Connection) -> int:
     """Delete placeholder rows and their history/server-id bookkeeping."""
     try:
+        where = " OR ".join(
+            "lower(COALESCE(motd, '')) LIKE ?"
+            for _marker in PLACEHOLDER_MOTD_MARKERS)
         rows = con.execute(
             "SELECT ip_port, motd, version, max_players FROM server_state"
-            " WHERE lower(COALESCE(motd, '')) LIKE ?",
-            (f"%{PLACEHOLDER_MOTD}%",)).fetchall()
+            " WHERE " + where,
+            tuple(f"%{marker}%" for marker in PLACEHOLDER_MOTD_MARKERS),
+        ).fetchall()
     except Exception:
         return 0
     removed = 0
