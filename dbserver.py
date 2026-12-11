@@ -1427,6 +1427,42 @@ def merge_row(con, row, meta=None):
     ``revived``. The classification reuses the row lookup already needed for
     the merge, so callers can derive score counts without a second query.
     """
+    # Port mirrors: ramdb and sync clients can reach the shared DB without
+    # running the local per-result check, so suppress a new mirror port here
+    # too.  A row that already exists is refreshed normally; only a new port
+    # is redirected to the existing representative.
+    ip_port = str(row.get("ip_port") or "").strip()
+    if ip_port and row.get("online", 1):
+        signature = db_format.dedupe_signature(
+            row.get("motd"), row.get("version"), row.get("protocol"))
+        if signature[0] or signature[1]:
+            try:
+                existing = con.execute(
+                    "SELECT 1 FROM server_state WHERE ip_port=?",
+                    (ip_port,)).fetchone()
+            except Exception:
+                existing = None
+            if existing is None:
+                try:
+                    host = ip_port.rsplit(":", 1)[0]
+                    canonical = con.execute(
+                        "SELECT ip_port FROM server_state"
+                        " WHERE ip_port >= ? AND ip_port < ?"
+                        " AND lower(trim(COALESCE(motd, ''))) = ?"
+                        " AND lower(trim(COALESCE(version, ''))) = ?"
+                        " AND COALESCE(CAST(protocol AS INTEGER), -1) = ?"
+                        " ORDER BY ip_port LIMIT 1",
+                        (host + ":", host + ";", signature[0],
+                         signature[1], signature[2])).fetchone()
+                except Exception:
+                    canonical = None
+                if canonical and canonical[0] != ip_port:
+                    row = dict(row)
+                    row["ip_port"] = canonical[0]
+                    try:
+                        row["port"] = int(canonical[0].rsplit(":", 1)[1])
+                    except Exception:
+                        pass
     cur = con.execute(
         "SELECT motd, players_online, max_players, version, protocol,"
         " cracked, whitelist, first_seen, last_seen, times_seen, last_source,"

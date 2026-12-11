@@ -641,6 +641,10 @@ def prune_history(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SEC
         remove_placeholder_servers(con)
     except Exception:
         pass
+    try:
+        deduplicate_ports(con, mark_dirty=False, log_changes=True)
+    except Exception:
+        pass
     return removed
 
 
