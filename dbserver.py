@@ -1338,6 +1338,9 @@ def sanitize_row(raw):
     """Validate + normalize one incoming row. Returns dict or None."""
     if not isinstance(raw, dict):
         return None
+    if db_format.is_placeholder_server(
+            raw.get("motd"), raw.get("version"), raw.get("max_players")):
+        return None
     ip_port = str(raw.get("ip_port", "")).strip()
     if not IP_PORT_RE.match(ip_port):
         return None

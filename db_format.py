@@ -637,6 +637,90 @@ def prune_history(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SEC
     if removed:
         clean_unsynced_history(con)
         clean_history_changes(con)
+    try:
+        remove_placeholder_servers(con)
+    except Exception:
+        pass
+    return removed
+
+
+PLACEHOLDER_MOTD = "server not found for the given address"
+
+
+def is_placeholder_server(motd, version=None, max_players=None):
+    """True for hosting-provider placeholder pages that are not servers.
+
+    Craftserve answers unknown hostnames with a fake status response instead
+    of failing the connection.  Its MOTD is distinctive and everything else
+    is placeholder data, so it must never be stored as a discovered server.
+    """
+    text = str(motd or "").strip().lower()
+    if PLACEHOLDER_MOTD not in text:
+        return False
+    if "craftserve.com" in text or "craftserve" in text:
+        return True
+    try:
+        maximum = int(max_players or 0)
+    except Exception:
+        maximum = 0
+    ver = str(version or "").strip().lower()
+    return maximum <= 1 and ver in ("???", "?", "")
+
+
+def remove_placeholder_servers(con: sqlite3.Connection) -> int:
+    """Delete placeholder rows and their history/server-id bookkeeping."""
+    try:
+        rows = con.execute(
+            "SELECT ip_port, motd, version, max_players FROM server_state"
+            " WHERE lower(COALESCE(motd, '')) LIKE ?",
+            (f"%{PLACEHOLDER_MOTD}%",)).fetchall()
+    except Exception:
+        return 0
+    removed = 0
+    for ip_port, motd, version, maximum in rows:
+        if not is_placeholder_server(motd, version, maximum):
+            continue
+        sid = None
+        try:
+            row = con.execute(
+                "SELECT server_id FROM server_ids WHERE ip_port=?",
+                (ip_port,)).fetchone()
+            sid = row[0] if row else None
+        except Exception:
+            sid = None
+        if sid is not None:
+            for table in ("server_history", "server_history_unsynced",
+                          "server_first_seen"):
+                try:
+                    con.execute(
+                        f"DELETE FROM {table} WHERE server_id=?", (sid,))
+                except Exception:
+                    pass
+            try:
+                con.execute(
+                    "DELETE FROM server_ids WHERE server_id=?", (sid,))
+            except Exception:
+                pass
+        try:
+            con.execute(
+                "DELETE FROM server_state WHERE ip_port=?", (ip_port,))
+        except Exception:
+            pass
+        try:
+            con.execute(
+                "DELETE FROM server_rescan WHERE ip_port=?", (ip_port,))
+        except Exception:
+            pass
+        removed += 1
+    if removed:
+        try:
+            clean_unsynced_history(con)
+        except Exception:
+            pass
+        try:
+            clean_history_changes(con)
+        except Exception:
+            pass
     return removed
 
 

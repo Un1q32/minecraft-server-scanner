@@ -1042,7 +1042,10 @@ with a different MOTD, its `server_first_seen` value is replaced with the
 return time.
 `mcscan.py --prune-activity` removes the >4-day rows and also thins points
 that are closer than the rescan resolution (5 minutes for sightings with
-players, 30 minutes for empty ones), then vacuums the file. The shared
+players, 30 minutes for empty ones), then vacuums the file. The same prune
+also deletes hosting-provider placeholder rows such as craftserve's
+"Server not found for the given address" response, and those responses are
+rejected on ingest so they are not re-added. The shared
 server applies the same policy to uploads: it drops sightings older than
 4 days and rejects new points that would be denser than 5/30 minutes, so
 old or overly detailed history cannot be reintroduced by client syncs.

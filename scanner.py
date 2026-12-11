@@ -804,6 +804,8 @@ def _record_server_result_locked(con, result, source, now):
     except Exception:
         source = "scan"
     protocol = sanitize_protocol(result.get("protocol"))
+    if db_format.is_placeholder_server(motd, version, maximum):
+        return False
 
     # Port mirrors: the same host answering with the same MOTD/version/
     # protocol on several ports.  The batch dedupe pass uses this exact
@@ -5345,6 +5347,8 @@ def ping_server(entry, proxy=None, persist=True, timeout=None):
             if not isinstance(version_obj, dict):
                 version_obj = {}
             version = sanitize_motd(version_obj.get('name', 'N/A'))[:MAX_VERSION_CHARS] or "N/A"
+            if db_format.is_placeholder_server(motd, version, max_players):
+                return None
 
             result = {
                 'ip': f"{host}:{port}",
