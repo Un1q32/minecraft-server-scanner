@@ -1,5 +1,8 @@
 package com.mcdbbrowser;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -71,16 +74,24 @@ final class RenderCompat {
 	/** Like superCall, but reports whether a matching method was found. */
 	static boolean superCallIfPresent(Object target, String name,
 	                                  Class<?>[] parameterTypes, Object... args) {
-		Class<?> type = target.getClass().getSuperclass();
+		Class<?> targetClass = target.getClass();
+		Class<?> type = targetClass.getSuperclass();
+		MethodType methodType = MethodType.methodType(void.class, parameterTypes);
+		Object[] fullArgs = new Object[args.length + 1];
+		fullArgs[0] = target;
+		System.arraycopy(args, 0, fullArgs, 1, args.length);
 		while (type != null) {
 			try {
-				Method method = type.getDeclaredMethod(name, parameterTypes);
-				method.setAccessible(true);
-				method.invoke(target, args);
+				MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(
+					targetClass, MethodHandles.lookup());
+				MethodHandle handle = lookup.findSpecial(
+					type, name, methodType, targetClass);
+				handle.invokeWithArguments(fullArgs);
 				return true;
-			} catch (NoSuchMethodException ignored) {
+			} catch (NoSuchMethodException | IllegalAccessException
+			         | SecurityException ignored) {
 				type = type.getSuperclass();
-			} catch (Exception ignored) {
+			} catch (Throwable ignored) {
 				return false;
 			}
 		}
