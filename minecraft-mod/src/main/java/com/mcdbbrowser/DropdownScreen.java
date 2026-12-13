@@ -32,11 +32,10 @@ abstract class DropdownScreen extends Screen {
 		return null;
 	}
 
-	@Override
 	public final void extractRenderState(GuiGraphicsExtractor graphics) {
 		int mouseX = RenderCompat.mouseX(graphics);
 		int mouseY = RenderCompat.mouseY(graphics);
-		RenderCompat.superCall(this, "extractRenderState",
+		RenderCompat.superCall(this, DropdownScreen.class, "extractRenderState",
 			new Class<?>[]{GuiGraphicsExtractor.class}, graphics);
 		Dropdown<?> open = this.openDropdown();
 		this.extractForeground(graphics);
@@ -48,7 +47,7 @@ abstract class DropdownScreen extends Screen {
 	public final void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float a) {
 		Dropdown<?> open = this.openDropdown();
 		// Widgets under an open menu are drawn without the mouse so they don't highlight or show tooltips through it
-		RenderCompat.superCall(this, "extractRenderState",
+		RenderCompat.superCall(this, DropdownScreen.class, "extractRenderState",
 			new Class<?>[]{GuiGraphicsExtractor.class, int.class, int.class, float.class},
 			graphics, open == null ? mouseX : NO_MOUSE,
 			open == null ? mouseY : NO_MOUSE, a);

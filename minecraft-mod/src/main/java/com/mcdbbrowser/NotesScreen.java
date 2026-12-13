@@ -221,15 +221,14 @@ public class NotesScreen extends Screen {
 		this.updateButtonStates();
 	}
 
-	@Override
 	public void extractRenderState(GuiGraphicsExtractor graphics) {
-		RenderCompat.superCall(this, "extractRenderState",
+		RenderCompat.superCall(this, NotesScreen.class, "extractRenderState",
 			new Class<?>[]{GuiGraphicsExtractor.class}, graphics);
 		renderContent(graphics);
 	}
 
 	public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float a) {
-		RenderCompat.superCall(this, "extractRenderState",
+		RenderCompat.superCall(this, NotesScreen.class, "extractRenderState",
 			new Class<?>[]{GuiGraphicsExtractor.class, int.class, int.class, float.class},
 			graphics, mouseX, mouseY, a);
 		renderContent(graphics);
@@ -291,7 +290,6 @@ public class NotesScreen extends Screen {
 				this.preview = first.length() > 160 ? first.substring(0, 160) + "..." : first;
 			}
 
-			@Override
 			public void extractContent(GuiGraphicsExtractor graphics, boolean hovered) {
 				extractContent(graphics, RenderCompat.mouseX(graphics),
 					RenderCompat.mouseY(graphics), hovered,

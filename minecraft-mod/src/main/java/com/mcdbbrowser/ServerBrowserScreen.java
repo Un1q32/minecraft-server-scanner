@@ -1126,7 +1126,6 @@ public class ServerBrowserScreen extends DropdownScreen {
 			return this.hoveredEntry;
 		}
 
-		@Override
 		public void extractWidgetRenderState(GuiGraphicsExtractor graphics) {
 			extractWidgetRenderState(graphics, RenderCompat.mouseX(graphics),
 				RenderCompat.mouseY(graphics), RenderCompat.partialTicks(graphics));
@@ -1231,7 +1230,6 @@ public class ServerBrowserScreen extends DropdownScreen {
 					.append(onlineTag);
 			}
 
-			@Override
 			public void extractContent(GuiGraphicsExtractor graphics, boolean hovered) {
 				extractContent(graphics, RenderCompat.mouseX(graphics),
 					RenderCompat.mouseY(graphics), hovered,

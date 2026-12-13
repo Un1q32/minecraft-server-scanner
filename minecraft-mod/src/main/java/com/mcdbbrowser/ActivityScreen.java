@@ -79,15 +79,14 @@ public class ActivityScreen extends Screen {
 		}
 	}
 
-	@Override
 	public void extractRenderState(GuiGraphicsExtractor graphics) {
-		RenderCompat.superCall(this, "extractRenderState",
+		RenderCompat.superCall(this, ActivityScreen.class, "extractRenderState",
 			new Class<?>[]{GuiGraphicsExtractor.class}, graphics);
 		renderContent(graphics);
 	}
 
 	public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float a) {
-		RenderCompat.superCall(this, "extractRenderState",
+		RenderCompat.superCall(this, ActivityScreen.class, "extractRenderState",
 			new Class<?>[]{GuiGraphicsExtractor.class, int.class, int.class, float.class},
 			graphics, mouseX, mouseY, a);
 		renderContent(graphics);

@@ -64,7 +64,6 @@ final class Dropdown<T extends ServerDatabase.Labeled> extends AbstractButton {
 		this.highlighted = this.values.indexOf(this.value);
 	}
 
-	@Override
 	public void extractContents(GuiGraphicsExtractor graphics) {
 		extractContents(graphics, RenderCompat.mouseX(graphics),
 			RenderCompat.mouseY(graphics), RenderCompat.partialTicks(graphics));

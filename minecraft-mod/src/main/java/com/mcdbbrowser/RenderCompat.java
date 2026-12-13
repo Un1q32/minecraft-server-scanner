@@ -66,16 +66,15 @@ final class RenderCompat {
 	}
 
 	/** Invoke the nearest superclass implementation without linking to it. */
-	static void superCall(Object target, String name, Class<?>[] parameterTypes,
-	                      Object... args) {
-		superCallIfPresent(target, name, parameterTypes, args);
+	static void superCall(Object target, Class<?> caller, String name,
+	                      Class<?>[] parameterTypes, Object... args) {
+		superCallIfPresent(target, caller, name, parameterTypes, args);
 	}
 
 	/** Like superCall, but reports whether a matching method was found. */
-	static boolean superCallIfPresent(Object target, String name,
+	static boolean superCallIfPresent(Object target, Class<?> caller, String name,
 	                                  Class<?>[] parameterTypes, Object... args) {
-		Class<?> targetClass = target.getClass();
-		Class<?> type = targetClass.getSuperclass();
+		Class<?> type = caller.getSuperclass();
 		MethodType methodType = MethodType.methodType(void.class, parameterTypes);
 		Object[] fullArgs = new Object[args.length + 1];
 		fullArgs[0] = target;
@@ -83,9 +82,9 @@ final class RenderCompat {
 		while (type != null) {
 			try {
 				MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(
-					targetClass, MethodHandles.lookup());
+					caller, MethodHandles.lookup());
 				MethodHandle handle = lookup.findSpecial(
-					type, name, methodType, targetClass);
+					type, name, methodType, caller);
 				handle.invokeWithArguments(fullArgs);
 				return true;
 			} catch (NoSuchMethodException | IllegalAccessException
@@ -101,12 +100,12 @@ final class RenderCompat {
 	/** AbstractScrollArea.extractScrollbar lost its mouse args in 26.4. */
 	static void extractScrollbar(Object target, GuiGraphicsExtractor graphics,
 	                             int mouseX, int mouseY) {
-		if (superCallIfPresent(target, "extractScrollbar",
+		if (superCallIfPresent(target, target.getClass(), "extractScrollbar",
 				new Class<?>[]{GuiGraphicsExtractor.class, int.class, int.class},
 				graphics, mouseX, mouseY)) {
 			return;
 		}
-		superCallIfPresent(target, "extractScrollbar",
+		superCallIfPresent(target, target.getClass(), "extractScrollbar",
 			new Class<?>[]{GuiGraphicsExtractor.class}, graphics);
 	}
 }
