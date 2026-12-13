@@ -10,7 +10,6 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonParseException;
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.util.Mth;
 
 public record McdbConfig(ButtonCorner buttonCorner, int buttonOffsetX, int buttonOffsetY,
                          String scannerDir, String pythonCommand) {
@@ -24,8 +23,8 @@ public record McdbConfig(ButtonCorner buttonCorner, int buttonOffsetX, int butto
 
 	public McdbConfig {
 		buttonCorner = buttonCorner == null ? DEFAULT.buttonCorner : buttonCorner;
-		buttonOffsetX = Mth.clamp(buttonOffsetX, 0, MAX_OFFSET);
-		buttonOffsetY = Mth.clamp(buttonOffsetY, 0, MAX_OFFSET);
+		buttonOffsetX = Math.max(0, Math.min(MAX_OFFSET, buttonOffsetX));
+		buttonOffsetY = Math.max(0, Math.min(MAX_OFFSET, buttonOffsetY));
 		scannerDir = scannerDir == null ? "" : scannerDir.strip();
 		pythonCommand = pythonCommand == null || pythonCommand.isBlank()
 			? defaultPython() : pythonCommand.strip();

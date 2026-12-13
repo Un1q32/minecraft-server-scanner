@@ -65,6 +65,11 @@ final class Dropdown<T extends ServerDatabase.Labeled> extends AbstractButton {
 	}
 
 	@Override
+	public void extractContents(GuiGraphicsExtractor graphics) {
+		extractContents(graphics, RenderCompat.mouseX(graphics),
+			RenderCompat.mouseY(graphics), RenderCompat.partialTicks(graphics));
+	}
+
 	protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float a) {
 		this.extractDefaultSprite(graphics);
 		this.extractDefaultLabel(graphics.textRendererForWidget(this, GuiGraphicsExtractor.HoveredTextEffects.NONE));

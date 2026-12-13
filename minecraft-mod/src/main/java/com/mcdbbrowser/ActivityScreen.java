@@ -80,8 +80,20 @@ public class ActivityScreen extends Screen {
 	}
 
 	@Override
+	public void extractRenderState(GuiGraphicsExtractor graphics) {
+		RenderCompat.superCall(this, "extractRenderState",
+			new Class<?>[]{GuiGraphicsExtractor.class}, graphics);
+		renderContent(graphics);
+	}
+
 	public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float a) {
-		super.extractRenderState(graphics, mouseX, mouseY, a);
+		RenderCompat.superCall(this, "extractRenderState",
+			new Class<?>[]{GuiGraphicsExtractor.class, int.class, int.class, float.class},
+			graphics, mouseX, mouseY, a);
+		renderContent(graphics);
+	}
+
+	private void renderContent(GuiGraphicsExtractor graphics) {
 		graphics.centeredText(this.font, this.title, this.width / 2, 8, WHITE);
 
 		int top = 30;

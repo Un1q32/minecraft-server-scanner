@@ -198,8 +198,20 @@ public class PlayerHistoryScreen extends Screen {
 	}
 
 	@Override
+	public void extractRenderState(GuiGraphicsExtractor graphics) {
+		RenderCompat.superCall(this, "extractRenderState",
+			new Class<?>[]{GuiGraphicsExtractor.class}, graphics);
+		renderContent(graphics);
+	}
+
 	public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float a) {
-		super.extractRenderState(graphics, mouseX, mouseY, a);
+		RenderCompat.superCall(this, "extractRenderState",
+			new Class<?>[]{GuiGraphicsExtractor.class, int.class, int.class, float.class},
+			graphics, mouseX, mouseY, a);
+		renderContent(graphics);
+	}
+
+	private void renderContent(GuiGraphicsExtractor graphics) {
 		graphics.centeredText(this.font, this.title, this.width / 2, 8, WHITE);
 
 		int statusY = this.height - FOOTER_HEIGHT + 10;
@@ -244,6 +256,12 @@ public class PlayerHistoryScreen extends Screen {
 			}
 
 			@Override
+			public void extractContent(GuiGraphicsExtractor graphics, boolean hovered) {
+				extractContent(graphics, RenderCompat.mouseX(graphics),
+					RenderCompat.mouseY(graphics), hovered,
+					RenderCompat.partialTicks(graphics));
+			}
+
 			public void extractContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, boolean hovered, float a) {
 				graphics.text(PlayerHistoryScreen.this.font, this.name, this.getContentX(), this.getContentY(), WHITE);
 			}

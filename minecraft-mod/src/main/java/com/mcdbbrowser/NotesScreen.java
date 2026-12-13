@@ -79,7 +79,7 @@ public class NotesScreen extends Screen {
 		this.syncButton = this.addRenderableWidget(Button.builder(Component.literal("Sync"),
 			button -> this.sync())
 			.bounds(footerX + 3 * step, y, buttonWidth, ROW_HEIGHT).build());
-		this.syncButton.visible = BundledScanner.loadCredentials().configured();
+		RenderCompat.setVisible(this.syncButton, BundledScanner.loadCredentials().configured());
 		this.addRenderableWidget(Button.builder(CommonComponents.GUI_BACK, button -> this.onClose())
 			.bounds(footerX + 4 * step, y, buttonWidth, ROW_HEIGHT).build());
 
@@ -115,7 +115,7 @@ public class NotesScreen extends Screen {
 		this.openButton.active = !this.busy && hasSelection;
 		this.deleteButton.active = !this.busy && hasSelection;
 		boolean sharedDb = BundledScanner.loadCredentials().configured();
-		this.syncButton.visible = sharedDb;
+		RenderCompat.setVisible(this.syncButton, sharedDb);
 		this.syncButton.active = sharedDb && !this.busy;
 	}
 
@@ -222,8 +222,20 @@ public class NotesScreen extends Screen {
 	}
 
 	@Override
+	public void extractRenderState(GuiGraphicsExtractor graphics) {
+		RenderCompat.superCall(this, "extractRenderState",
+			new Class<?>[]{GuiGraphicsExtractor.class}, graphics);
+		renderContent(graphics);
+	}
+
 	public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float a) {
-		super.extractRenderState(graphics, mouseX, mouseY, a);
+		RenderCompat.superCall(this, "extractRenderState",
+			new Class<?>[]{GuiGraphicsExtractor.class, int.class, int.class, float.class},
+			graphics, mouseX, mouseY, a);
+		renderContent(graphics);
+	}
+
+	private void renderContent(GuiGraphicsExtractor graphics) {
 		graphics.centeredText(this.font, this.title, this.width / 2, 8, WHITE);
 
 		int statusY = this.height - FOOTER_HEIGHT + 10;
@@ -280,6 +292,12 @@ public class NotesScreen extends Screen {
 			}
 
 			@Override
+			public void extractContent(GuiGraphicsExtractor graphics, boolean hovered) {
+				extractContent(graphics, RenderCompat.mouseX(graphics),
+					RenderCompat.mouseY(graphics), hovered,
+					RenderCompat.partialTicks(graphics));
+			}
+
 			public void extractContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, boolean hovered, float a) {
 				Font font = NotesScreen.this.font;
 				int left = this.getContentX();

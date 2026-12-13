@@ -189,9 +189,9 @@ public class ServerBrowserScreen extends DropdownScreen {
 		this.syncButton = this.addRenderableWidget(this.actionButton("Sync DB",
 			"Run mcscan.py --sync, then reload the server list",
 			actionRowX + 2 * (ACTION_BUTTON_WIDTH + GAP), actionRowY, this::syncDatabase));
-		this.rescanButton.visible = sharedDb;
-		this.whitelistButton.visible = sharedDb;
-		this.syncButton.visible = sharedDb;
+		RenderCompat.setVisible(this.rescanButton, sharedDb);
+		RenderCompat.setVisible(this.whitelistButton, sharedDb);
+		RenderCompat.setVisible(this.syncButton, sharedDb);
 
 		int screenRowY = this.height - 22;
 		int screenRowX = this.footerRowX(4);
@@ -568,9 +568,9 @@ public class ServerBrowserScreen extends DropdownScreen {
 			this.notesButton.active = hasSelection;
 		}
 		boolean sharedDb = BundledScanner.loadCredentials().configured();
-		this.rescanButton.visible = sharedDb;
-		this.whitelistButton.visible = sharedDb;
-		this.syncButton.visible = sharedDb;
+		RenderCompat.setVisible(this.rescanButton, sharedDb);
+		RenderCompat.setVisible(this.whitelistButton, sharedDb);
+		RenderCompat.setVisible(this.syncButton, sharedDb);
 		this.rescanButton.active = sharedDb && idle && hasSelection;
 		this.whitelistButton.active = sharedDb && idle && hasSelection;
 		this.syncButton.active = sharedDb && idle;
@@ -1127,6 +1127,11 @@ public class ServerBrowserScreen extends DropdownScreen {
 		}
 
 		@Override
+		public void extractWidgetRenderState(GuiGraphicsExtractor graphics) {
+			extractWidgetRenderState(graphics, RenderCompat.mouseX(graphics),
+				RenderCompat.mouseY(graphics), RenderCompat.partialTicks(graphics));
+		}
+
 		public void extractWidgetRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float a) {
 			// Mirrors the superclass, minus its per-frame scan of every entry to find the hovered one
 			this.hoveredEntry = this.isMouseOver(mouseX, mouseY) ? this.entryAt(mouseX, mouseY) : null;
@@ -1135,10 +1140,14 @@ public class ServerBrowserScreen extends DropdownScreen {
 			this.extractListItems(graphics, mouseX, mouseY, a);
 			graphics.disableScissor();
 			this.extractListSeparators(graphics);
-			this.extractScrollbar(graphics, mouseX, mouseY);
+			RenderCompat.extractScrollbar(this, graphics, mouseX, mouseY);
 		}
 
-		@Override
+		protected void extractListItems(GuiGraphicsExtractor graphics) {
+			extractListItems(graphics, RenderCompat.mouseX(graphics),
+				RenderCompat.mouseY(graphics), RenderCompat.partialTicks(graphics));
+		}
+
 		protected void extractListItems(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float a) {
 			this.refreshWindow(false);
 			int first = Math.max(this.windowStart, Math.max(0, this.rowIndexAt(this.getY())));
@@ -1157,7 +1166,11 @@ public class ServerBrowserScreen extends DropdownScreen {
 			}
 		}
 
-		@Override
+		protected void extractItem(GuiGraphicsExtractor graphics, Entry entry) {
+			extractItem(graphics, RenderCompat.mouseX(graphics),
+				RenderCompat.mouseY(graphics), RenderCompat.partialTicks(graphics), entry);
+		}
+
 		protected void extractItem(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float a, Entry entry) {
 			if (entry.index == this.selectedIndex) {
 				this.extractSelection(graphics, entry, this.isFocused() ? WHITE : GRAY);
@@ -1219,6 +1232,12 @@ public class ServerBrowserScreen extends DropdownScreen {
 			}
 
 			@Override
+			public void extractContent(GuiGraphicsExtractor graphics, boolean hovered) {
+				extractContent(graphics, RenderCompat.mouseX(graphics),
+					RenderCompat.mouseY(graphics), hovered,
+					RenderCompat.partialTicks(graphics));
+			}
+
 			public void extractContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, boolean hovered, float a) {
 				Font font = ServerBrowserScreen.this.font;
 				if (this.playerCount == null) {
