@@ -4,7 +4,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
+import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 
 /** Pause-menu action: join as each seen name and print its coordinates in chat. */
@@ -59,7 +61,7 @@ final class SeenCoordsFinder {
 						String outcome = event.outcome();
 						String message = event.message();
 						if ("coords".equals(outcome)) {
-							chat(minecraft, event.name() + ": " + message);
+							chat(minecraft, coordinateMessage(event.name(), message));
 						} else if ("disconnect".equals(outcome) || "error".equals(outcome)
 								|| "online".equals(outcome) || "invalid".equals(outcome)) {
 							chat(minecraft, event.name() + ": "
@@ -84,10 +86,25 @@ final class SeenCoordsFinder {
 			});
 	}
 
+	private static Component coordinateMessage(String name, String coords) {
+		String commandCoords = coords == null ? "" : coords.replace(",", " ").strip().replaceAll("\\s+", " ");
+		ClickEvent click = new ClickEvent.SuggestCommand("/tp @s " + commandCoords);
+		return Component.literal(name + ": ")
+			.withStyle(style -> style.withClickEvent(click))
+			.append(Component.literal(coords).withStyle(style -> style
+				.withColor(ChatFormatting.AQUA)
+				.withUnderlined(true)
+				.withClickEvent(click)));
+	}
+
 	private static void chat(Minecraft minecraft, String text) {
+		chat(minecraft, Component.literal(text));
+	}
+
+	private static void chat(Minecraft minecraft, Component message) {
 		minecraft.execute(() -> {
 			if (minecraft.player != null) {
-				minecraft.player.sendSystemMessage(Component.literal(text));
+				minecraft.player.sendSystemMessage(message);
 			}
 		});
 	}
