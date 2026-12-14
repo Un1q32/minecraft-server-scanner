@@ -19,6 +19,7 @@ import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.FormattedCharSequence;
 import org.jspecify.annotations.Nullable;
 
 public class PlayerHistoryScreen extends Screen {
@@ -31,7 +32,7 @@ public class PlayerHistoryScreen extends Screen {
 	private static final int FILTER_Y = 22;
 	private static final int OP_OPTIONS_Y = 46;
 	private static final int LIST_TOP = 70;
-	private static final int FOOTER_HEIGHT = 60;
+	private static final int FOOTER_HEIGHT = 100;
 	private static final int BUTTON_WIDTH = 100;
 	private static final int GAP = 4;
 	private static final boolean METEOR_LOADED = FabricLoader.getInstance().isModLoaded(MeteorAlts.MOD_ID);
@@ -294,13 +295,13 @@ public class PlayerHistoryScreen extends Screen {
 			if (throwable != null) {
 				McdbBrowserClient.LOGGER.error("Op Finder failed for {}", this.hostAndPort, throwable);
 				Throwable cause = throwable instanceof CompletionException && throwable.getCause() != null ? throwable.getCause() : throwable;
-				this.showStatus("Op Finder failed: " + (cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage()), RED);
+				this.showOpFinderFailure(cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage());
 			} else if (result == null || !result.ok()) {
 				String message = result == null ? "unknown error" : result.message();
 				if (this.opFinderFoundOnline) {
 					message += " (marked online-mode in DB)";
 				}
-				this.showStatus("Op Finder failed: " + message, RED);
+				this.showOpFinderFailure(message);
 			} else {
 				long ops = this.opResults.values().stream().filter("op"::equals).count();
 				long notOps = this.opResults.values().stream().filter("no_op"::equals).count();
@@ -348,12 +349,22 @@ public class PlayerHistoryScreen extends Screen {
 	}
 
 	private void showStatus(String text, int color) {
-		String value = text == null ? "" : text.replace('\r', ' ').replace('\n', ' ').strip();
-		if (value.length() > 180) {
-			value = value.substring(0, 177) + "...";
-		}
-		this.status = value;
+		this.status = text == null ? "" : text.replace('\r', ' ').replace('\n', ' ').strip();
 		this.statusColor = color;
+	}
+
+	private void showOpFinderFailure(String message) {
+		String full = "Op Finder failed: " + message;
+		this.showStatus(full, RED);
+		int width = Math.max(80, this.width - 2 * MARGIN);
+		List<FormattedCharSequence> lines = this.font.split(Component.literal(full), width);
+		int statusTop = this.height - FOOTER_HEIGHT + 8;
+		int lineHeight = this.font.lineHeight + 2;
+		int maxLines = Math.max(1, (this.height - 28 - 6 - statusTop) / lineHeight);
+		if (message.length() > 120 || lines.size() > maxLines) {
+			this.minecraft.gui.setScreen(new InfoPopupScreen(
+				this, Component.literal("Op Finder Failed"), Component.literal(message)));
+		}
 	}
 
 	@Override
@@ -392,9 +403,17 @@ public class PlayerHistoryScreen extends Screen {
 	private void renderContent(GuiGraphicsExtractor graphics) {
 		graphics.centeredText(this.font, this.title, this.width / 2, 8, WHITE);
 
-		int statusY = this.height - FOOTER_HEIGHT + 10;
+		int statusY = this.height - FOOTER_HEIGHT + 8;
 		if (this.status != null) {
-			graphics.centeredText(this.font, this.status, this.width / 2, statusY, this.statusColor);
+			int width = Math.max(60, this.width - 2 * MARGIN);
+			int lineHeight = this.font.lineHeight + 2;
+			int maxLines = Math.max(1, (this.height - 28 - 6 - statusY) / lineHeight);
+			List<FormattedCharSequence> lines = this.font.split(Component.literal(this.status), width);
+			int shown = Math.min(lines.size(), maxLines);
+			for (int i = 0; i < shown; i++) {
+				graphics.centeredText(this.font, lines.get(i), this.width / 2,
+					statusY + i * lineHeight, this.statusColor);
+			}
 		} else if (this.names != null) {
 			String count = this.names.isEmpty()
 				? "No players have been seen on this server"
