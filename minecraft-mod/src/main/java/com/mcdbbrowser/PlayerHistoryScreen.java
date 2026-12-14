@@ -12,8 +12,11 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.ObjectSelectionList;
 import net.minecraft.client.gui.screens.ConfirmScreen;
+import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.multiplayer.ServerData;
+import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import org.jspecify.annotations.Nullable;
@@ -44,6 +47,7 @@ public class PlayerHistoryScreen extends Screen {
 	private EditBox opCommandBox;
 	private Button opToggleButton;
 	private NameList list;
+	private Button joinButton;
 	private Button copyButton;
 	private @Nullable Button loginButton;
 	private @Nullable Button meteorButton;
@@ -51,6 +55,7 @@ public class PlayerHistoryScreen extends Screen {
 	private boolean meteorBusy;
 	private boolean opFinderBusy;
 	private boolean opFinderStopOnOp = true;
+	private boolean opFinderFoundOnline;
 	private @Nullable String opFinderOpMessage;
 	private @Nullable String opFinderCommandOpName;
 	private final Map<String, String> opResults = new HashMap<>();
@@ -84,7 +89,7 @@ public class PlayerHistoryScreen extends Screen {
 		this.list = this.addRenderableWidget(new NameList(this.width, this.height - FOOTER_HEIGHT - LIST_TOP, LIST_TOP));
 		this.refreshList();
 
-		int buttonCount = METEOR_LOADED ? 5 : 3;
+		int buttonCount = METEOR_LOADED ? 6 : 4;
 		int footerY = this.height - 28;
 		int buttonWidth = Math.max(70,
 			Math.min(BUTTON_WIDTH, (this.width - 2 * MARGIN - (buttonCount - 1) * GAP) / buttonCount));
@@ -96,6 +101,9 @@ public class PlayerHistoryScreen extends Screen {
 				.bounds(x, footerY, buttonWidth, ROW_HEIGHT).build());
 			x += step;
 		}
+		this.joinButton = this.addRenderableWidget(Button.builder(Component.literal("Join Server"), button -> this.joinServer())
+			.bounds(x, footerY, buttonWidth, ROW_HEIGHT).build());
+		x += step;
 		this.copyButton = this.addRenderableWidget(Button.builder(Component.literal("Copy Name"), button -> this.copySelected())
 			.bounds(x, footerY, buttonWidth, ROW_HEIGHT).build());
 		x += step;
@@ -152,6 +160,18 @@ public class PlayerHistoryScreen extends Screen {
 			this.minecraft.keyboardHandler.setClipboard(entry.name);
 			this.showStatus("Copied " + entry.name, GREEN);
 		}
+	}
+
+	private boolean canJoin() {
+		return this.minecraft.level == null;
+	}
+
+	private void joinServer() {
+		if (!this.canJoin()) {
+			return;
+		}
+		ServerData data = new ServerData(this.hostAndPort, this.hostAndPort, ServerData.Type.OTHER);
+		ConnectScreen.startConnecting(this, this.minecraft, ServerAddress.parseString(this.hostAndPort), data, false, null);
 	}
 
 	private List<String> shownNames() {
@@ -247,9 +267,13 @@ public class PlayerHistoryScreen extends Screen {
 		this.opResults.clear();
 		this.opFinderOpMessage = null;
 		this.opFinderCommandOpName = null;
+		this.opFinderFoundOnline = false;
 		this.showStatus("Op Finder: starting...", GRAY);
 		ScannerRunner.findOps(this.hostAndPort, names, stopOnOp, commands, event -> this.minecraft.execute(() -> {
 			if ("result".equals(event.type())) {
+				if ("online".equals(event.outcome())) {
+					this.opFinderFoundOnline = true;
+				}
 				this.opResults.put(event.name(), event.outcome());
 				if ("op".equals(event.outcome()) && !commands.isEmpty()
 						&& event.message() != null
@@ -264,12 +288,19 @@ public class PlayerHistoryScreen extends Screen {
 			}
 		})).whenComplete((result, throwable) -> this.minecraft.execute(() -> {
 			this.opFinderBusy = false;
+			if (this.opFinderFoundOnline) {
+				this.markServerOnlineMode();
+			}
 			if (throwable != null) {
 				McdbBrowserClient.LOGGER.error("Op Finder failed for {}", this.hostAndPort, throwable);
 				Throwable cause = throwable instanceof CompletionException && throwable.getCause() != null ? throwable.getCause() : throwable;
 				this.showStatus("Op Finder failed: " + (cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage()), RED);
 			} else if (result == null || !result.ok()) {
-				this.showStatus("Op Finder failed: " + (result == null ? "unknown error" : result.message()), RED);
+				String message = result == null ? "unknown error" : result.message();
+				if (this.opFinderFoundOnline) {
+					message += " (marked online-mode in DB)";
+				}
+				this.showStatus("Op Finder failed: " + message, RED);
 			} else {
 				long ops = this.opResults.values().stream().filter("op"::equals).count();
 				long notOps = this.opResults.values().stream().filter("no_op"::equals).count();
@@ -287,6 +318,22 @@ public class PlayerHistoryScreen extends Screen {
 				}
 			}
 		}));
+	}
+
+	private void markServerOnlineMode() {
+		if (this.parent instanceof ServerBrowserScreen browser) {
+			browser.applyCracked(this.hostAndPort, false);
+		} else {
+			ServerDatabase.setCracked(this.hostAndPort, false);
+		}
+		ScannerRunner.setCracked(this.hostAndPort, "No", line -> {}).whenComplete((result, error) -> {
+			if (error != null) {
+				McdbBrowserClient.LOGGER.warn("Could not publish the online-mode verdict for {}", this.hostAndPort, error);
+			} else if (result == null || !result.ok()) {
+				McdbBrowserClient.LOGGER.warn("Could not publish the online-mode verdict for {}: {}",
+					this.hostAndPort, result == null ? "no result" : result.message());
+			}
+		});
 	}
 
 	private int colorFor(String name) {
@@ -313,6 +360,7 @@ public class PlayerHistoryScreen extends Screen {
 	public void tick() {
 		boolean hasSelection = this.list.getSelected() != null;
 		boolean busy = this.meteorBusy || this.opFinderBusy;
+		this.joinButton.active = !busy && this.canJoin();
 		this.copyButton.active = hasSelection;
 		if (this.loginButton != null) {
 			this.loginButton.active = !busy && hasSelection;

@@ -6844,8 +6844,21 @@ def find_ops(host, port, names, on_status=None, on_result=None,
             time.sleep(delay)
 
     results = {}
+    online_noted = False
     norm_commands = _op_normalize_commands(commands)
     cancel_event = threading.Event() if stop_on_op else None
+
+    def note_online_mode():
+        nonlocal online_noted
+        if online_noted:
+            return
+        online_noted = True
+        try:
+            update_server_cracked(
+                f"{host}:{port}", "No",
+                "ONLINE-MODE (Encryption Request during Op Finder)")
+        except Exception:
+            pass
     command_lock = threading.Lock()
     commands_claimed = False
 
@@ -6932,6 +6945,7 @@ def find_ops(host, port, names, on_status=None, on_result=None,
         if outcome not in ("op", "no_op") and not first_whitelisted:
             reason = first_reason or "Disconnected"
             if outcome == "online":
+                note_online_mode()
                 return finish(
                     False, "Server requires Mojang authentication "
                     "(not a cracked server)")
@@ -6989,6 +7003,7 @@ def find_ops(host, port, names, on_status=None, on_result=None,
         if second_out == "op" and stop_on_op:
             return finish(True)
         if second_out == "online":
+            note_online_mode()
             return finish(
                 False, "Server requires Mojang authentication "
                 "(not a cracked server)")
@@ -7016,6 +7031,7 @@ def find_ops(host, port, names, on_status=None, on_result=None,
                 if out == "op" and stop_on_op:
                     return finish(True)
                 if out == "online":
+                    note_online_mode()
                     return finish(
                         False,
                         "Server requires Mojang authentication "
@@ -7069,6 +7085,7 @@ def find_ops(host, port, names, on_status=None, on_result=None,
                         cancel_event.set()
                     return finish(True)
                 if out == "online":
+                    note_online_mode()
                     aborted = (
                         "Server requires Mojang authentication "
                         "(not a cracked server)")
