@@ -4974,8 +4974,21 @@ MC_TRANSLATE_MESSAGES = {
     "multiplayer.disconnect.unverified_username": "Failed to verify username",
     "multiplayer.disconnect.not_whitelisted": "You are not whitelisted on this server",
     "multiplayer.disconnect.banned": "You are banned from this server",
+    "multiplayer.disconnect.banned_ip": "Your IP address is banned from this server",
+    "multiplayer.disconnect.server_full": "The server is full!",
+    "multiplayer.disconnect.generic": "Disconnected",
+    "multiplayer.disconnect.kicked": "Kicked by an operator",
+    "multiplayer.disconnect.server_shutdown": "Server closed",
+    "multiplayer.disconnect.slow_login": "Took too long to log in",
+    "multiplayer.disconnect.duplicate_login": "You logged in from another location",
+    "multiplayer.disconnect.name_taken": "That name is already taken",
+    "multiplayer.disconnect.idling": "You have been idle for too long!",
+    "multiplayer.disconnect.flying": "Flying is not enabled on this server",
+    "multiplayer.disconnect.requiredTexturePrompt": "This server requires a custom resource pack",
+    "multiplayer.requiredTexturePrompt.disconnect": "This server requires a custom resource pack",
     "multiplayer.disconnect.outdated_client": "Outdated client",
     "multiplayer.disconnect.outdated_server": "Outdated server",
+    "multiplayer.disconnect.code_of_conduct": "Server requires accepting the Code of Conduct",
     "disconnect.loginFailedInfo.invalidSession": "Invalid session",
     "disconnect.loginFailedInfo.serversUnavailable": "Authentication servers are unavailable",
 }
@@ -5000,7 +5013,12 @@ def minecraft_text_component_to_plain(value):
             parts.append(str(text))
         translate = value.get("translate")
         if translate:
-            translated = MC_TRANSLATE_MESSAGES.get(str(translate), str(translate))
+            key = str(translate)
+            translated = MC_TRANSLATE_MESSAGES.get(key)
+            if translated is None:
+                fallback = value.get("fallback")
+                translated = (fallback if isinstance(fallback, str)
+                              and fallback else key)
             parts.append(translated)
         if value.get("with"):
             parts.append(" ".join(minecraft_text_component_to_plain(v) for v in value.get("with") or []))
@@ -5334,7 +5352,12 @@ def _text_component_plain(value, limit=MAX_MOTD_CHARS):
             translate = node.get("translate")
             if translate:
                 if isinstance(translate, str):
-                    add(MC_TRANSLATE_MESSAGES.get(translate, translate))
+                    translated = MC_TRANSLATE_MESSAGES.get(translate)
+                    if translated is None:
+                        fallback = node.get("fallback")
+                        translated = (fallback if isinstance(fallback, str)
+                                      and fallback else translate)
+                    add(translated)
                 else:
                     walk(translate, depth + 1)
             for key in ("with", "extra"):
@@ -6083,6 +6106,108 @@ def parse_disconnect_reason(buf, pos):
     except Exception:
         return ""
 
+_NBT_MAX_DEPTH = 32
+_NBT_MAX_NODES = 4096
+
+
+def _nbt_read_string(buf, pos):
+    if pos + 2 > len(buf):
+        raise ValueError("NBT string length missing")
+    length = struct.unpack_from(">H", buf, pos)[0]
+    pos += 2
+    if pos + length > len(buf):
+        raise ValueError("NBT string outside buffer")
+    return buf[pos:pos + length].decode("utf-8", errors="replace"), pos + length
+
+
+def _nbt_read_payload(buf, pos, tag, depth, state):
+    if depth > _NBT_MAX_DEPTH:
+        raise ValueError("NBT nesting too deep")
+    state[0] += 1
+    if state[0] > _NBT_MAX_NODES:
+        raise ValueError("NBT node limit exceeded")
+    if tag == 1:
+        if pos + 1 > len(buf): raise ValueError("NBT short read")
+        return struct.unpack_from(">b", buf, pos)[0], pos + 1
+    if tag == 2:
+        if pos + 2 > len(buf): raise ValueError("NBT short read")
+        return struct.unpack_from(">h", buf, pos)[0], pos + 2
+    if tag == 3:
+        if pos + 4 > len(buf): raise ValueError("NBT short read")
+        return struct.unpack_from(">i", buf, pos)[0], pos + 4
+    if tag == 4:
+        if pos + 8 > len(buf): raise ValueError("NBT short read")
+        return struct.unpack_from(">q", buf, pos)[0], pos + 8
+    if tag == 5:
+        if pos + 4 > len(buf): raise ValueError("NBT short read")
+        return struct.unpack_from(">f", buf, pos)[0], pos + 4
+    if tag == 6:
+        if pos + 8 > len(buf): raise ValueError("NBT short read")
+        return struct.unpack_from(">d", buf, pos)[0], pos + 8
+    if tag == 7:
+        if pos + 4 > len(buf): raise ValueError("NBT short read")
+        length = struct.unpack_from(">i", buf, pos)[0]
+        if length < 0 or pos + 4 + length > len(buf):
+            raise ValueError("NBT byte array outside buffer")
+        return b"", pos + 4 + length
+    if tag == 8:
+        return _nbt_read_string(buf, pos)
+    if tag == 9:
+        if pos + 5 > len(buf): raise ValueError("NBT short read")
+        elem_tag = buf[pos]
+        length = struct.unpack_from(">i", buf, pos + 1)[0]
+        pos += 5
+        if length < 0 or length > _NBT_MAX_NODES:
+            raise ValueError("NBT list too large")
+        out = []
+        for _ in range(length):
+            value, pos = _nbt_read_payload(
+                buf, pos, elem_tag, depth + 1, state)
+            out.append(value)
+        return out, pos
+    if tag == 10:
+        out = {}
+        while True:
+            if pos >= len(buf): raise ValueError("NBT compound truncated")
+            child_tag = buf[pos]
+            pos += 1
+            if child_tag == 0:
+                return out, pos
+            name, pos = _nbt_read_string(buf, pos)
+            value, pos = _nbt_read_payload(
+                buf, pos, child_tag, depth + 1, state)
+            out[name] = value
+    if tag == 11:
+        if pos + 4 > len(buf): raise ValueError("NBT short read")
+        length = struct.unpack_from(">i", buf, pos)[0]
+        if length < 0 or pos + 4 + 4 * length > len(buf):
+            raise ValueError("NBT int array outside buffer")
+        return [], pos + 4 + 4 * length
+    if tag == 12:
+        if pos + 4 > len(buf): raise ValueError("NBT short read")
+        length = struct.unpack_from(">i", buf, pos)[0]
+        if length < 0 or pos + 4 + 8 * length > len(buf):
+            raise ValueError("NBT long array outside buffer")
+        return [], pos + 4 + 8 * length
+    raise ValueError(f"Unknown NBT tag {tag}")
+
+
+def parse_network_component_reason(buf, pos):
+    """Decode the binary NBT chat component used by config/play disconnects."""
+    try:
+        if pos >= len(buf):
+            return ""
+        tag = buf[pos]
+        node, _ = _nbt_read_payload(buf, pos + 1, tag, 0, [0])
+        return sanitize_motd(_text_component_plain(node, 500))[:500]
+    except Exception:
+        # Some modded proxies still send a JSON string; keep that fallback.
+        try:
+            reason, _ = read_mc_string_from_bytes(buf, pos)
+            return minecraft_text_component_to_plain(reason)[:500]
+        except Exception:
+            return ""
+
 def read_login_plugin_channel(buf, pos):
     """Extract the channel string from a Login Plugin Request (0x04) packet."""
     try:
@@ -6680,7 +6805,7 @@ def _op_probe(host, port, username, protocol, proxy=None, commands=None,
 
             if state == "config":
                 if packet_id == 2:
-                    reason = parse_disconnect_reason(buf, pos)
+                    reason = parse_network_component_reason(buf, pos)
                     shown = display_text(reason or "Disconnected", 300)
                     if _op_is_throttle_reason(reason):
                         return {"outcome": "throttled", "message": shown}
@@ -6709,10 +6834,12 @@ def _op_probe(host, port, username, protocol, proxy=None, commands=None,
                 if packet_id == 9:  # Resource Pack Push
                     try:
                         if len(buf) - pos >= 16:
-                            decline = (varint_encode(6) +
-                                       buf[pos:pos + 16] +
-                                       varint_encode(1))
-                            _op_send(sock, decline,
+                            # Claim successful load: required-resource-pack
+                            # servers kick only when the client declines.
+                            loaded = (varint_encode(6) +
+                                      buf[pos:pos + 16] +
+                                      varint_encode(0))
+                            _op_send(sock, loaded,
                                      compression_threshold)
                     except Exception:
                         pass
@@ -6721,7 +6848,7 @@ def _op_probe(host, port, username, protocol, proxy=None, commands=None,
 
             if state == "play":
                 if packet_id == ids["play_disconnect"]:
-                    reason = parse_disconnect_reason(buf, pos)
+                    reason = parse_network_component_reason(buf, pos)
                     shown = display_text(reason or "Disconnected", 300)
                     if _op_is_throttle_reason(reason):
                         return {"outcome": "throttled", "message": shown}
