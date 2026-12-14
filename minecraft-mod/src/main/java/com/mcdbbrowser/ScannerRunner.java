@@ -45,6 +45,12 @@ final class ScannerRunner {
 		thread.setDaemon(true);
 		return thread;
 	});
+	/** Interactive Op Finder/Seen Coords runs must not queue behind syncs. */
+	private static final ExecutorService FINDER = Executors.newCachedThreadPool(runnable -> {
+		Thread thread = new Thread(runnable, "MCDB Finder");
+		thread.setDaemon(true);
+		return thread;
+	});
 
 	private ScannerRunner() {
 	}
@@ -197,7 +203,7 @@ final class ScannerRunner {
 				args.add(opCommand.strip());
 			}
 			return runFinder(directory, args, names.size(), "Op Finder", listener);
-		}, WORKER);
+		}, FINDER);
 	}
 
 	static CompletableFuture<Result> findCoords(String address, List<String> names,
@@ -212,7 +218,7 @@ final class ScannerRunner {
 			args.add(address);
 			args.add(String.join(",", names));
 			return runFinder(directory, args, names.size(), "Seen coordinates", listener);
-		}, WORKER);
+		}, FINDER);
 	}
 
 	private static Result runFinder(Path directory, List<String> args, int nameCount,

@@ -7055,6 +7055,8 @@ def find_ops(host, port, names, on_status=None, on_result=None,
         if not valid_names:
             return finish(False, "No valid usernames to test")
 
+        total = len(valid_names)
+        status(f"Testing {total} name(s) on {host}:{port}")
         protocol, _sample, _hint, status_data = get_server_status_full(
             host, port)
         ids = _op_finder_ids(protocol)
@@ -7082,9 +7084,6 @@ def find_ops(host, port, names, on_status=None, on_result=None,
         else:
             batch_size = 1
         batch_size = max(1, int(batch_size))
-
-        total = len(valid_names)
-        status(f"Testing {total} name(s) on {host}:{port}")
 
         def probe(name):
             return _op_probe(
