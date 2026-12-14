@@ -571,6 +571,11 @@ public final class ServerDatabase {
 		}, WORKER);
 	}
 
+	private static boolean isAnonymousPlayerName(String name) {
+		String value = name == null ? "" : name.strip().toLowerCase(Locale.ROOT);
+		return value.equals("anonymous player") || value.equals("anonymousplayer");
+	}
+
 	/** Completes with null if the address isn't in the database. */
 	public static CompletableFuture<@Nullable List<String>> historicalPlayers(String hostAndPort) {
 		return CompletableFuture.supplyAsync(() -> {
@@ -581,7 +586,10 @@ public final class ServerDatabase {
 			try (PreparedStatement statement = connection.prepareStatement("SELECT substr(players_ever, 1, 65536) FROM server_state WHERE ip_port = ?")) {
 				statement.setString(1, hostAndPort);
 				try (ResultSet rs = statement.executeQuery()) {
-					return rs.next() ? ServerRecord.parsePlayerNames(rs.getString(1)) : null;
+					return rs.next()
+						? ServerRecord.parsePlayerNames(rs.getString(1)).stream()
+							.filter(name -> !isAnonymousPlayerName(name)).toList()
+						: null;
 				}
 			} catch (SQLException e) {
 				throw new CompletionException(e);
