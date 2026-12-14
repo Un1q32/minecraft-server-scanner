@@ -185,7 +185,7 @@ final class ScannerRunner {
 			command.add("mcscan.py");
 			command.add("--op-finder");
 			command.add(address);
-			command.add(GSON.toJson(names));
+			command.add(String.join(",", names));
 
 			Process process;
 			try {

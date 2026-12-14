@@ -6450,6 +6450,16 @@ def _op_is_throttle_reason(reason):
     )
 
 
+def _op_is_whitelist_reason(reason):
+    low = (reason or "").lower()
+    return (
+        "whitelist" in low
+        or "white list" in low
+        or "not whitelisted" in low
+        or whitelist_velocity_message(reason)
+    )
+
+
 def _op_send(sock, body, compression_threshold):
     if compression_threshold >= 0:
         if len(body) >= compression_threshold:
@@ -6518,7 +6528,7 @@ def _op_probe(host, port, username, protocol, proxy=None):
     try:
         sock = open_connection(
             host, port, proxy=proxy, timeout=OP_FINDER_CONNECT_TIMEOUT)
-        sock.settimeout(3.0)
+        sock.settimeout(5.0)
         handshake = (
             varint_encode(0) +
             varint_encode(protocol) +
@@ -6829,15 +6839,20 @@ def find_ops(host, port, names, on_status=None, on_result=None,
         first = valid_names[0]
         first_res = _op_probe(host, port, first, protocol)
         outcome = first_res["outcome"]
+        first_reason = first_res.get("message", "")
+        first_whitelisted = (
+            outcome == "disconnect" and _op_is_whitelist_reason(first_reason))
         results[first] = outcome
-        result(first, outcome, first_res.get("message", ""))
-        if outcome not in ("op", "no_op"):
-            reason = first_res.get("message") or "Disconnected"
+        result(first, outcome, first_reason)
+        if outcome not in ("op", "no_op") and not first_whitelisted:
+            reason = first_reason or "Disconnected"
             if outcome == "online":
                 return finish(
                     False, "Server requires Mojang authentication "
                     "(not a cracked server)")
             return finish(False, reason)
+        if first_whitelisted:
+            status(f"{first}: {first_reason or 'whitelisted'}")
 
         if total == 1:
             return finish(True)

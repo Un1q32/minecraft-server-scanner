@@ -18,10 +18,11 @@ separated -- e.g. "1.0.0.0/8, AS13335, mc.example.com".
   mcscan.py --recheck-cracked IP:PORT ...
                                     probe cracked/online mode with a minimal
                                     login handshake
-  mcscan.py --op-finder IP:PORT JSON_NAMES
+  mcscan.py --op-finder IP:PORT [NAMES]
                                     log in as each cracked username and report
                                     gamemode-switcher (op) permission as JSON
-                                    lines
+                                    lines; NAMES is comma-separated and
+                                    defaults to players_ever from the local DB
   mcscan.py --set-whitelist IP:PORT LABEL
                                     store a whitelist verdict observed directly
   mcscan.py --rescan IP:PORT ...    re-ping those servers, update local DB
@@ -1073,6 +1074,27 @@ def cmd_continuous(args):
     )
 
 
+def _op_finder_db_names(ip_port):
+    """Seen names for ip_port from the local scanner DB, or []."""
+    import sqlite3
+    path = os.path.abspath(scanner.SERVERS_DB_FILE)
+    if not os.path.isfile(path):
+        return []
+    try:
+        con = sqlite3.connect("file:" + path + "?mode=ro", uri=True)
+        try:
+            row = con.execute(
+                "SELECT players_ever FROM server_state WHERE ip_port=?",
+                (ip_port,)).fetchone()
+        finally:
+            con.close()
+        if not row:
+            return []
+        return scanner._decode_player_list(row[0])
+    except Exception:
+        return []
+
+
 def cmd_op_finder(spec):
     """Check which names have gamemode-switcher permission on a cracked server."""
     def emit(event):
@@ -1080,10 +1102,22 @@ def cmd_op_finder(spec):
 
     try:
         address = str(spec[0] or "").strip()
-        names = json.loads(spec[1])
-        if not isinstance(names, list):
-            raise ValueError("names must be a JSON array")
         host, port = scanner.split_host_port(address)
+        tokens = spec[1:]
+        if tokens:
+            names = [
+                part.strip()
+                for token in tokens
+                for part in str(token or "").split(",")
+                if part.strip()
+            ]
+        else:
+            names = _op_finder_db_names(address)
+            if not names:
+                emit({"event": "done", "ok": False,
+                      "error": f"No seen names in the local DB for {address}",
+                      "results": {}})
+                return 1
     except Exception as exc:
         emit({"event": "done", "ok": False,
               "error": f"Invalid --op-finder arguments: {exc}",
@@ -1185,10 +1219,12 @@ def main(argv=None):
         help="store a cracked verdict observed from a real client join "
              "(yes/no/unknown)")
     parser.add_argument(
-        "--op-finder", nargs=2, metavar=("IP:PORT", "NAMES_JSON"),
+        "--op-finder", nargs="+", metavar="IP:PORT [NAMES]",
         default=None,
         help="log in to a cracked server as each name and report which have "
-             "gamemode-switcher permission; prints JSON lines")
+             "gamemode-switcher permission; NAMES is optional and "
+             "comma-separated (defaults to players_ever in the local DB); "
+             "prints JSON lines")
     parser.add_argument(
         "--rescan", nargs="+", metavar="IP:PORT", default=None,
         help="re-ping these servers and update the local DB (status ping "
