@@ -1,5 +1,6 @@
 package com.mcdbbrowser;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -25,7 +26,8 @@ public class PlayerHistoryScreen extends Screen {
 	private static final int MARGIN = 10;
 	private static final int ROW_HEIGHT = 20;
 	private static final int FILTER_Y = 22;
-	private static final int LIST_TOP = 46;
+	private static final int OP_OPTIONS_Y = 46;
+	private static final int LIST_TOP = 70;
 	private static final int FOOTER_HEIGHT = 60;
 	private static final int BUTTON_WIDTH = 100;
 	private static final int GAP = 4;
@@ -39,6 +41,8 @@ public class PlayerHistoryScreen extends Screen {
 	private int statusColor = GRAY;
 
 	private EditBox filterBox;
+	private EditBox opCommandBox;
+	private Button opToggleButton;
 	private NameList list;
 	private Button copyButton;
 	private @Nullable Button loginButton;
@@ -46,6 +50,9 @@ public class PlayerHistoryScreen extends Screen {
 	private @Nullable Button opFinderButton;
 	private boolean meteorBusy;
 	private boolean opFinderBusy;
+	private boolean opFinderStopOnOp = true;
+	private @Nullable String opFinderOpMessage;
+	private @Nullable String opFinderCommandOpName;
 	private final Map<String, String> opResults = new HashMap<>();
 
 	public PlayerHistoryScreen(Screen parent, String hostAndPort) {
@@ -60,6 +67,19 @@ public class PlayerHistoryScreen extends Screen {
 		this.filterBox.setHint(Component.literal("Filter names...").withStyle(EditBox.SEARCH_HINT_STYLE));
 		this.filterBox.setResponder(filter -> this.refreshList());
 		this.addRenderableWidget(this.filterBox);
+
+		McdbConfig config = McdbConfig.get();
+		this.opFinderStopOnOp = !Boolean.FALSE.equals(config.opFinderStopOnOp());
+		int toggleWidth = Math.min(160, Math.max(100, this.width / 4));
+		this.opToggleButton = this.addRenderableWidget(Button.builder(this.opToggleLabel(), button -> this.toggleOpFinderStop())
+			.bounds(MARGIN, OP_OPTIONS_Y, toggleWidth, ROW_HEIGHT).build());
+		int commandX = MARGIN + toggleWidth + GAP;
+		int commandWidth = Math.max(80, this.width - MARGIN - commandX);
+		this.opCommandBox = new EditBox(this.font, commandX, OP_OPTIONS_Y, commandWidth, ROW_HEIGHT, Component.literal("Op commands"));
+		this.opCommandBox.setMaxLength(1024);
+		this.opCommandBox.setHint(Component.literal("Commands on first OP (separate with ;)").withStyle(EditBox.SEARCH_HINT_STYLE));
+		this.opCommandBox.setValue(config.opFinderCommands());
+		this.addRenderableWidget(this.opCommandBox);
 
 		this.list = this.addRenderableWidget(new NameList(this.width, this.height - FOOTER_HEIGHT - LIST_TOP, LIST_TOP));
 		this.refreshList();
@@ -188,17 +208,55 @@ public class PlayerHistoryScreen extends Screen {
 		}));
 	}
 
+	private Component opToggleLabel() {
+		return Component.literal("Stop at first OP: " + (this.opFinderStopOnOp ? "ON" : "OFF"));
+	}
+
+	private void toggleOpFinderStop() {
+		this.opFinderStopOnOp = !this.opFinderStopOnOp;
+		if (this.opToggleButton != null) {
+			this.opToggleButton.setMessage(this.opToggleLabel());
+		}
+		McdbConfig.set(McdbConfig.get().withOpFinderStopOnOp(this.opFinderStopOnOp));
+	}
+
+	private List<String> opFinderCommands() {
+		List<String> commands = new ArrayList<>();
+		if (this.opCommandBox == null) {
+			return commands;
+		}
+		for (String part : this.opCommandBox.getValue().split("[;\\r\\n]+")) {
+			String command = part.strip();
+			if (!command.isEmpty()) {
+				commands.add(command);
+			}
+		}
+		return commands;
+	}
+
 	private void runOpFinder() {
 		if (this.opFinderBusy || this.meteorBusy || this.names == null || this.names.isEmpty()) {
 			return;
 		}
+		String rawCommands = this.opCommandBox == null ? "" : this.opCommandBox.getValue();
+		McdbConfig.set(McdbConfig.get().withOpFinderCommands(rawCommands));
+		List<String> commands = this.opFinderCommands();
+		boolean stopOnOp = this.opFinderStopOnOp;
 		List<String> names = List.copyOf(this.names);
 		this.opFinderBusy = true;
 		this.opResults.clear();
+		this.opFinderOpMessage = null;
+		this.opFinderCommandOpName = null;
 		this.showStatus("Op Finder: starting...", GRAY);
-		ScannerRunner.findOps(this.hostAndPort, names, event -> this.minecraft.execute(() -> {
+		ScannerRunner.findOps(this.hostAndPort, names, stopOnOp, commands, event -> this.minecraft.execute(() -> {
 			if ("result".equals(event.type())) {
 				this.opResults.put(event.name(), event.outcome());
+				if ("op".equals(event.outcome()) && !commands.isEmpty()
+						&& event.message() != null
+						&& (event.message().contains("; ran ") || event.message().contains("command error"))) {
+					this.opFinderOpMessage = event.message();
+					this.opFinderCommandOpName = event.name();
+				}
 				this.showStatus(String.format(Locale.ROOT, "Op Finder: checked %d / %d",
 					this.opResults.size(), names.size()), GRAY);
 			} else if ("status".equals(event.type())) {
@@ -215,7 +273,18 @@ public class PlayerHistoryScreen extends Screen {
 			} else {
 				long ops = this.opResults.values().stream().filter("op"::equals).count();
 				long notOps = this.opResults.values().stream().filter("no_op"::equals).count();
-				this.showStatus(String.format(Locale.ROOT, "Op Finder complete: %,d OP, %,d not OP", ops, notOps), GREEN);
+				String opName = this.opResults.entrySet().stream()
+					.filter(entry -> "op".equals(entry.getValue()))
+					.map(Map.Entry::getKey)
+					.findFirst().orElse(null);
+				if (this.opFinderCommandOpName != null && this.opFinderOpMessage != null) {
+					int color = this.opFinderOpMessage.contains("command error") ? RED : GREEN;
+					this.showStatus("OP " + this.opFinderCommandOpName + ": " + this.opFinderOpMessage, color);
+				} else if (opName != null && stopOnOp && this.opResults.size() < names.size()) {
+					this.showStatus("Op Finder stopped: " + opName + " is OP", GREEN);
+				} else {
+					this.showStatus(String.format(Locale.ROOT, "Op Finder complete: %,d OP, %,d not OP", ops, notOps), GREEN);
+				}
 			}
 		}));
 	}
@@ -254,6 +323,9 @@ public class PlayerHistoryScreen extends Screen {
 		if (this.opFinderButton != null) {
 			this.opFinderButton.active = !busy && this.names != null && !this.names.isEmpty();
 		}
+		if (this.opToggleButton != null) {
+			this.opToggleButton.active = !this.opFinderBusy;
+		}
 	}
 
 	public void extractRenderState(GuiGraphicsExtractor graphics) {
@@ -285,6 +357,9 @@ public class PlayerHistoryScreen extends Screen {
 
 	@Override
 	public void onClose() {
+		if (this.opCommandBox != null) {
+			McdbConfig.set(McdbConfig.get().withOpFinderCommands(this.opCommandBox.getValue()));
+		}
 		this.minecraft.gui.setScreen(this.parent);
 	}
 

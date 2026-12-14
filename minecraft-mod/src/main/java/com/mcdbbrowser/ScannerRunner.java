@@ -174,7 +174,9 @@ final class ScannerRunner {
 		}, WORKER);
 	}
 
-	static CompletableFuture<Result> findOps(String address, List<String> names, Consumer<OpFinderEvent> listener) {
+	static CompletableFuture<Result> findOps(String address, List<String> names,
+	                                         boolean stopOnOp, List<String> opCommands,
+	                                         Consumer<OpFinderEvent> listener) {
 		return CompletableFuture.supplyAsync(() -> {
 			Path directory = scannerDirectory();
 			if (directory == null) {
@@ -186,6 +188,16 @@ final class ScannerRunner {
 			command.add("--op-finder");
 			command.add(address);
 			command.add(String.join(",", names));
+			if (!stopOnOp) {
+				command.add("--op-finder-continue");
+			}
+			for (String opCommand : opCommands) {
+				if (opCommand == null || opCommand.isBlank()) {
+					continue;
+				}
+				command.add("--op-finder-command");
+				command.add(opCommand.strip());
+			}
 
 			Process process;
 			try {

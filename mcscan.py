@@ -22,7 +22,10 @@ separated -- e.g. "1.0.0.0/8, AS13335, mc.example.com".
                                     log in as each cracked username and report
                                     gamemode-switcher (op) permission as JSON
                                     lines; NAMES is comma-separated and
-                                    defaults to players_ever from the local DB
+                                    defaults to players_ever from the local DB.
+                                    Stops after the first OP unless
+                                    --op-finder-continue is given; commands for
+                                    the first OP use --op-finder-command
   mcscan.py --set-whitelist IP:PORT LABEL
                                     store a whitelist verdict observed directly
   mcscan.py --rescan IP:PORT ...    re-ping those servers, update local DB
@@ -1095,7 +1098,7 @@ def _op_finder_db_names(ip_port):
         return []
 
 
-def cmd_op_finder(spec):
+def cmd_op_finder(spec, continue_after_op=False, commands=None):
     """Check which names have gamemode-switcher permission on a cracked server."""
     def emit(event):
         print(json.dumps(event, separators=(",", ":")), flush=True)
@@ -1132,6 +1135,8 @@ def cmd_op_finder(spec):
                 {"event": "result", "name": name, "outcome": outcome,
                  "message": message or ""}),
             stop_event=_CLI_STOP,
+            stop_on_op=not continue_after_op,
+            commands=commands or [],
         )
     except Exception as exc:
         result = {"ok": False, "error": str(exc), "results": {}}
@@ -1224,7 +1229,14 @@ def main(argv=None):
         help="log in to a cracked server as each name and report which have "
              "gamemode-switcher permission; NAMES is optional and "
              "comma-separated (defaults to players_ever in the local DB); "
-             "prints JSON lines")
+             "prints JSON lines and stops after the first OP by default")
+    parser.add_argument(
+        "--op-finder-continue", action="store_true",
+        help="with --op-finder: keep checking every name after finding an OP")
+    parser.add_argument(
+        "--op-finder-command", action="append", default=None, metavar="COMMAND",
+        help="with --op-finder: chat command to run on the first OP account "
+             "found; repeat for multiple commands")
     parser.add_argument(
         "--rescan", nargs="+", metavar="IP:PORT", default=None,
         help="re-ping these servers and update the local DB (status ping "
@@ -1407,7 +1419,10 @@ def main(argv=None):
         if args.set_cracked is not None:
             rc = cmd_set_cracked(*args.set_cracked) or rc
         if args.op_finder is not None:
-            rc = cmd_op_finder(args.op_finder) or rc
+            rc = cmd_op_finder(
+                args.op_finder,
+                continue_after_op=args.op_finder_continue,
+                commands=args.op_finder_command) or rc
         if args.rescan is not None:
             rc = cmd_rescan(args.rescan) or rc
         if (args.continuous or args.high_res or args.local_continuous

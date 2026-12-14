@@ -12,9 +12,11 @@ import com.google.gson.JsonParseException;
 import net.fabricmc.loader.api.FabricLoader;
 
 public record McdbConfig(ButtonCorner buttonCorner, int buttonOffsetX, int buttonOffsetY,
-                         String scannerDir, String pythonCommand) {
+                         String scannerDir, String pythonCommand,
+                         Boolean opFinderStopOnOp, String opFinderCommands) {
 	public static final int MAX_OFFSET = 300;
-	public static final McdbConfig DEFAULT = new McdbConfig(ButtonCorner.TOP_RIGHT, 5, 6, "", defaultPython());
+	public static final McdbConfig DEFAULT = new McdbConfig(
+		ButtonCorner.TOP_RIGHT, 5, 6, "", defaultPython(), Boolean.TRUE, "");
 
 	private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("mcdbbrowser.json");
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
@@ -28,6 +30,8 @@ public record McdbConfig(ButtonCorner buttonCorner, int buttonOffsetX, int butto
 		scannerDir = scannerDir == null ? "" : scannerDir.strip();
 		pythonCommand = pythonCommand == null || pythonCommand.isBlank()
 			? defaultPython() : pythonCommand.strip();
+		opFinderStopOnOp = opFinderStopOnOp == null ? Boolean.TRUE : opFinderStopOnOp;
+		opFinderCommands = opFinderCommands == null ? "" : opFinderCommands.strip();
 	}
 
 	private static String defaultPython() {
@@ -65,27 +69,41 @@ public record McdbConfig(ButtonCorner buttonCorner, int buttonOffsetX, int butto
 
 	public McdbConfig withButtonCorner(ButtonCorner corner) {
 		return new McdbConfig(corner, this.buttonOffsetX, this.buttonOffsetY,
-			this.scannerDir, this.pythonCommand);
+			this.scannerDir, this.pythonCommand, this.opFinderStopOnOp, this.opFinderCommands);
 	}
 
 	public McdbConfig withButtonOffsetX(int offsetX) {
 		return new McdbConfig(this.buttonCorner, offsetX, this.buttonOffsetY,
-			this.scannerDir, this.pythonCommand);
+			this.scannerDir, this.pythonCommand, this.opFinderStopOnOp, this.opFinderCommands);
 	}
 
 	public McdbConfig withButtonOffsetY(int offsetY) {
 		return new McdbConfig(this.buttonCorner, this.buttonOffsetX, offsetY,
-			this.scannerDir, this.pythonCommand);
+			this.scannerDir, this.pythonCommand, this.opFinderStopOnOp, this.opFinderCommands);
 	}
 
 	public McdbConfig withScannerDir(String scannerDir) {
 		return new McdbConfig(this.buttonCorner, this.buttonOffsetX,
-			this.buttonOffsetY, scannerDir, this.pythonCommand);
+			this.buttonOffsetY, scannerDir, this.pythonCommand,
+			this.opFinderStopOnOp, this.opFinderCommands);
 	}
 
 	public McdbConfig withPythonCommand(String pythonCommand) {
 		return new McdbConfig(this.buttonCorner, this.buttonOffsetX,
-			this.buttonOffsetY, this.scannerDir, pythonCommand);
+			this.buttonOffsetY, this.scannerDir, pythonCommand,
+			this.opFinderStopOnOp, this.opFinderCommands);
+	}
+
+	public McdbConfig withOpFinderStopOnOp(boolean stopOnOp) {
+		return new McdbConfig(this.buttonCorner, this.buttonOffsetX,
+			this.buttonOffsetY, this.scannerDir, this.pythonCommand,
+			stopOnOp, this.opFinderCommands);
+	}
+
+	public McdbConfig withOpFinderCommands(String commands) {
+		return new McdbConfig(this.buttonCorner, this.buttonOffsetX,
+			this.buttonOffsetY, this.scannerDir, this.pythonCommand,
+			this.opFinderStopOnOp, commands);
 	}
 
 	public int buttonX(int screenWidth, int buttonWidth) {
