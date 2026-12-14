@@ -567,6 +567,8 @@ MAX_COUNTED_PLAYERS = 1_000_000
 MAX_SAMPLE_NAMES = 100       # per sighting (vanilla samples ~12)
 MAX_USER_LOG_ENTRIES = 50000 # players shown/tracked in the User Log tab
 MAX_SANITIZE_INPUT = 4000    # bound the regex work on hostile strings
+MAX_COMPONENT_DEPTH = 32     # bound recursive chat-component flattening
+MAX_COMPONENT_NODES = 4096   # bound total components walked per MOTD
 
 
 def _clean_player_name(name):
@@ -5270,46 +5272,89 @@ def recv_status_json(sock, limit=MAX_STATUS_RESPONSE_BYTES):
         return bytes(buf[pos3:end])
 
 
-def _text_component_plain(value):
-    """Flatten a chat component to its visible text, preserving order.
+def _text_component_plain(value, limit=MAX_MOTD_CHARS):
+    """Flatten a chat component to at most ``limit`` visible characters.
 
     Unlike minecraft_text_component_to_plain(), this does not insert spaces:
     MOTDs concatenate sibling components, so adding separators would change
     the text the server actually displays.
+
+    Boundaries are enforced while walking the tree.  A hostile status reply
+    can contain a deeply nested or very wide component, and building the
+    complete string before truncating it would waste memory/CPU.  Depth and
+    node caps also prevent recursion errors on adversarial payloads.
     """
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        stripped = value.strip()
-        if stripped.startswith("{") or stripped.startswith("["):
-            try:
-                decoded = json.loads(stripped)
-            except Exception:
-                return value
-            if isinstance(decoded, (dict, list)):
-                return _text_component_plain(decoded)
-        return value
-    if isinstance(value, list):
-        return "".join(_text_component_plain(item) for item in value)
-    if isinstance(value, dict):
-        parts = []
-        if "text" in value:
-            parts.append(str(value.get("text") or ""))
-        translate = value.get("translate")
-        if translate:
-            parts.append(MC_TRANSLATE_MESSAGES.get(str(translate), str(translate)))
-        if value.get("with"):
-            parts.append("".join(
-                _text_component_plain(item) for item in value.get("with") or []))
-        if value.get("extra"):
-            parts.append("".join(
-                _text_component_plain(item) for item in value.get("extra") or []))
-        return "".join(parts)
-    return str(value)
+    parts = []
+    remaining = max(0, int(limit))
+    nodes = 0
+
+    def add(piece):
+        nonlocal remaining
+        if not piece or remaining <= 0:
+            return
+        try:
+            piece = str(piece)[:remaining]
+        except Exception:
+            return
+        parts.append(piece)
+        remaining -= len(piece)
+
+    def walk(node, depth):
+        nonlocal nodes
+        if remaining <= 0 or depth > MAX_COMPONENT_DEPTH:
+            return
+        nodes += 1
+        if nodes > MAX_COMPONENT_NODES:
+            return
+        if node is None:
+            return
+        if isinstance(node, str):
+            stripped = node.strip()
+            if stripped.startswith("{") or stripped.startswith("["):
+                try:
+                    decoded = json.loads(stripped)
+                except Exception:
+                    add(node)
+                    return
+                if isinstance(decoded, (dict, list)):
+                    walk(decoded, depth + 1)
+                    return
+            add(node)
+            return
+        if isinstance(node, list):
+            for item in node:
+                walk(item, depth + 1)
+                if remaining <= 0 or nodes > MAX_COMPONENT_NODES:
+                    break
+            return
+        if isinstance(node, dict):
+            if "text" in node:
+                walk(node.get("text"), depth + 1)
+            translate = node.get("translate")
+            if translate:
+                if isinstance(translate, str):
+                    add(MC_TRANSLATE_MESSAGES.get(translate, translate))
+                else:
+                    walk(translate, depth + 1)
+            for key in ("with", "extra"):
+                children = node.get(key)
+                if not children:
+                    continue
+                if not isinstance(children, list):
+                    children = [children]
+                for item in children:
+                    walk(item, depth + 1)
+                    if remaining <= 0 or nodes > MAX_COMPONENT_NODES:
+                        return
+            return
+        add(node)
+
+    walk(value, 0)
+    return "".join(parts)
 
 
 def parse_description(desc):
-    return sanitize_motd(_text_component_plain(desc))
+    return sanitize_motd(_text_component_plain(desc, MAX_MOTD_CHARS))
 
 def ping_server(entry, proxy=None, persist=True, timeout=None):
     if _SHUTDOWN.is_set():
