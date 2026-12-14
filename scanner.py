@@ -6524,7 +6524,7 @@ def whitelist_login_probe(host, port=25565, account=None, protocol=None, proxy=N
 # ==================== OP FINDER ====================
 
 def _op_finder_ids(protocol):
-    """Packet IDs for the 26.2/26.3/26.4 play + configuration protocols."""
+    """Packet IDs for protocols 772 (1.21.8) through 778 (26.4)."""
     try:
         p = int(protocol)
     except Exception:
@@ -6539,6 +6539,8 @@ def _op_finder_ids(protocol):
             "play_position": 74,
             "play_login": 51,
             "play_keep_alive": 46,
+            "play_sb_keep_alive": 28,
+            "play_chat_command": 7,
             "play_disconnect": 33,
         }
     if p == 777:
@@ -6551,6 +6553,8 @@ def _op_finder_ids(protocol):
             "play_position": 73,
             "play_login": 50,
             "play_keep_alive": 45,
+            "play_sb_keep_alive": 28,
+            "play_chat_command": 7,
             "play_disconnect": 32,
         }
     if p == 776:
@@ -6563,7 +6567,37 @@ def _op_finder_ids(protocol):
             "play_position": 72,
             "play_login": 49,
             "play_keep_alive": 44,
+            "play_sb_keep_alive": 28,
+            "play_chat_command": 7,
             "play_disconnect": 32,
+        }
+    if p == 773:
+        return {
+            "login_options": False,
+            "compression_immediate": True,
+            "config_known_packs": 14,
+            "config_code_of_conduct": 19,
+            "play_entity_event": 34,
+            "play_position": 70,
+            "play_login": 48,
+            "play_keep_alive": 43,
+            "play_sb_keep_alive": 27,
+            "play_chat_command": 6,
+            "play_disconnect": 32,
+        }
+    if p == 772:
+        return {
+            "login_options": False,
+            "compression_immediate": True,
+            "config_known_packs": 14,
+            "config_code_of_conduct": None,
+            "play_entity_event": 30,
+            "play_position": 65,
+            "play_login": 43,
+            "play_keep_alive": 38,
+            "play_sb_keep_alive": 27,
+            "play_chat_command": 6,
+            "play_disconnect": 28,
         }
     return None
 
@@ -6637,12 +6671,13 @@ def _op_normalize_commands(commands):
     return out
 
 
-def _op_run_commands(sock, compression_threshold, commands):
+def _op_run_commands(sock, compression_threshold, commands,
+                     command_packet_id=7):
     sent = 0
     error = ""
     for command in commands:
         try:
-            body = varint_encode(7) + write_string(command)
+            body = varint_encode(command_packet_id) + write_string(command)
             _op_send(sock, body, compression_threshold)
             sent += 1
             time.sleep(0.15)
@@ -6922,7 +6957,7 @@ def _op_probe(host, port, username, protocol, proxy=None, commands=None,
                                         cancel_event.set()
                                     sent, error = _op_run_commands(
                                         sock, compression_threshold,
-                                        commands)
+                                        commands, ids["play_chat_command"])
                                     message += f"; ran {sent} command(s)"
                                     if error:
                                         message += f"; command error: {error}"
@@ -6946,7 +6981,7 @@ def _op_probe(host, port, username, protocol, proxy=None, commands=None,
                         }
                     continue
                 if packet_id == ids["play_keep_alive"]:
-                    _op_send(sock, varint_encode(28) + buf[pos:],
+                    _op_send(sock, varint_encode(ids["play_sb_keep_alive"]) + buf[pos:],
                              compression_threshold)
                     continue
                 continue
@@ -7064,7 +7099,8 @@ def find_ops(host, port, names, on_status=None, on_result=None,
             return finish(
                 False,
                 f"Unsupported server protocol {protocol}; "
-                "Op Finder supports Minecraft 26.2-26.4")
+                "Op Finder supports protocols 772-778 "
+                "(Minecraft 1.21.7-26.4)")
         players = status_data.get("players") or {}
         if not isinstance(players, dict):
             players = {}
