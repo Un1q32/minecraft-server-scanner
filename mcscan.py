@@ -26,6 +26,11 @@ separated -- e.g. "1.0.0.0/8, AS13335, mc.example.com".
                                     Stops after the first OP unless
                                     --op-finder-continue is given; commands for
                                     the first OP use --op-finder-command
+  mcscan.py --seen-coords IP:PORT [NAMES]
+                                    log in as each seen name and print its
+                                    initial coordinates as JSON lines; NAMES
+                                    is optional/comma-separated and defaults
+                                    to players_ever from the local DB
   mcscan.py --set-whitelist IP:PORT LABEL
                                     store a whitelist verdict observed directly
   mcscan.py --rescan IP:PORT ...    re-ping those servers, update local DB
@@ -1146,6 +1151,50 @@ def cmd_op_finder(spec, continue_after_op=False, commands=None):
     return 0 if result.get("ok") else 1
 
 
+def cmd_seen_coords(spec):
+    """Log in as each seen name and print its initial coordinates as JSON lines."""
+    def emit(event):
+        print(json.dumps(event, separators=(",", ":")), flush=True)
+
+    try:
+        address = str(spec[0] or "").strip()
+        host, port = scanner.split_host_port(address)
+        tokens = spec[1:]
+        if tokens:
+            names = [
+                part.strip()
+                for token in tokens
+                for part in str(token or "").split(",")
+                if part.strip()
+            ]
+        else:
+            names = _op_finder_db_names(address)
+            if not names:
+                raise ValueError(
+                    f"No seen names in the local DB for {address}")
+    except Exception as exc:
+        emit({"event": "done", "ok": False,
+              "error": f"Invalid --seen-coords arguments: {exc}",
+              "results": {}})
+        return 2
+    try:
+        result = scanner.find_coords(
+            host, port, names,
+            on_status=lambda message: emit(
+                {"event": "status", "message": message}),
+            on_result=lambda name, outcome, message: emit(
+                {"event": "result", "name": name, "outcome": outcome,
+                 "message": message or ""}),
+            stop_event=_CLI_STOP,
+        )
+    except Exception as exc:
+        result = {"ok": False, "error": str(exc), "results": {}}
+    emit({"event": "done", "ok": bool(result.get("ok")),
+          "error": result.get("error", ""),
+          "results": result.get("results", {})})
+    return 0 if result.get("ok") else 1
+
+
 def cmd_whitelist_loop(args):
     """Run the slow whitelist filler loop. Returns exit code."""
     try:
@@ -1237,6 +1286,12 @@ def main(argv=None):
         "--op-finder-command", action="append", default=None, metavar="COMMAND",
         help="with --op-finder: chat command to run on the first OP account "
              "found; repeat for multiple commands")
+    parser.add_argument(
+        "--seen-coords", nargs="+", metavar="IP:PORT [NAMES]",
+        default=None,
+        help="log in as each seen name and print its initial coordinates as "
+             "JSON lines; NAMES is optional and comma-separated (defaults to "
+             "players_ever in the local DB)")
     parser.add_argument(
         "--rescan", nargs="+", metavar="IP:PORT", default=None,
         help="re-ping these servers and update the local DB (status ping "
@@ -1355,7 +1410,7 @@ def main(argv=None):
             and args.import_prism is None \
             and args.recheck_whitelist is None and args.set_whitelist is None \
             and args.recheck_cracked is None and args.set_cracked is None \
-            and args.op_finder is None \
+            and args.op_finder is None and args.seen_coords is None \
             and args.rescan is None \
             and not args.download_db and not args.vacuum_db \
             and not args.dedupe and not args.prune_activity:
@@ -1423,6 +1478,8 @@ def main(argv=None):
                 args.op_finder,
                 continue_after_op=args.op_finder_continue,
                 commands=args.op_finder_command) or rc
+        if args.seen_coords is not None:
+            rc = cmd_seen_coords(args.seen_coords) or rc
         if args.rescan is not None:
             rc = cmd_rescan(args.rescan) or rc
         if (args.continuous or args.high_res or args.local_continuous

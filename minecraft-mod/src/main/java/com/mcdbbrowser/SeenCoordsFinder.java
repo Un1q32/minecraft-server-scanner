@@ -1,0 +1,83 @@
+package com.mcdbbrowser;
+
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import net.minecraft.client.Minecraft;
+import net.minecraft.network.chat.Component;
+
+/** Pause-menu action: join as each seen name and print its coordinates in chat. */
+final class SeenCoordsFinder {
+	private static final AtomicBoolean BUSY = new AtomicBoolean(false);
+
+	private SeenCoordsFinder() {
+	}
+
+	static void run(Minecraft minecraft, String hostAndPort) {
+		if (!BUSY.compareAndSet(false, true)) {
+			chat(minecraft, "Seen coordinates are already being checked");
+			return;
+		}
+		ServerDatabase.load(false, (downloaded, total) -> {})
+			.thenCompose(ignored -> ServerDatabase.historicalPlayers(hostAndPort))
+			.whenComplete((names, throwable) -> {
+				if (throwable != null) {
+					chat(minecraft, "Seen coordinates failed to load names: " + describe(throwable));
+					BUSY.set(false);
+				} else if (names == null) {
+					chat(minecraft, "Seen coordinates: this server isn't in the database");
+					BUSY.set(false);
+				} else if (names.isEmpty()) {
+					chat(minecraft, "Seen coordinates: no seen names for this server");
+					BUSY.set(false);
+				} else {
+					List<String> sorted = names.stream().sorted(String.CASE_INSENSITIVE_ORDER).toList();
+					chat(minecraft, String.format(Locale.ROOT,
+						"Seen coordinates for %s (%,d name(s)):", hostAndPort, sorted.size()));
+					ScannerRunner.findCoords(hostAndPort, sorted, event -> {
+						if (!"result".equals(event.type())) {
+							return;
+						}
+						String outcome = event.outcome();
+						String message = event.message();
+						if ("coords".equals(outcome)) {
+							chat(minecraft, event.name() + ": " + message);
+						} else if ("disconnect".equals(outcome) || "error".equals(outcome)
+								|| "online".equals(outcome) || "invalid".equals(outcome)) {
+							chat(minecraft, event.name() + ": "
+								+ (message == null || message.isBlank() ? outcome : message));
+						}
+					}).whenComplete((result, error) -> {
+						try {
+							if (error != null) {
+								McdbBrowserClient.LOGGER.error("Seen coordinates failed for {}", hostAndPort, error);
+								chat(minecraft, "Seen coordinates failed: " + describe(error));
+							} else if (result == null || !result.ok()) {
+								chat(minecraft, "Seen coordinates failed: "
+									+ (result == null ? "unknown error" : result.message()));
+							} else {
+								chat(minecraft, "Seen coordinates complete");
+							}
+						} finally {
+							BUSY.set(false);
+						}
+					});
+				}
+			});
+	}
+
+	private static void chat(Minecraft minecraft, String text) {
+		minecraft.execute(() -> {
+			if (minecraft.player != null) {
+				minecraft.player.sendSystemMessage(Component.literal(text));
+			}
+		});
+	}
+
+	private static String describe(Throwable throwable) {
+		Throwable cause = throwable instanceof CompletionException && throwable.getCause() != null
+			? throwable.getCause() : throwable;
+		return cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
+	}
+}

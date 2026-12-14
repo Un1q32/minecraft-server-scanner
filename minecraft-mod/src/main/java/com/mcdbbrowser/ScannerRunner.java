@@ -182,66 +182,89 @@ final class ScannerRunner {
 			if (directory == null) {
 				return new Result(false, "Set the scanner directory in Settings (the folder containing mcscan.py)");
 			}
-			List<String> command = new ArrayList<>();
-			command.addAll(pythonCommand());
-			command.add("mcscan.py");
-			command.add("--op-finder");
-			command.add(address);
-			command.add(String.join(",", names));
+			List<String> args = new ArrayList<>();
+			args.add("--op-finder");
+			args.add(address);
+			args.add(String.join(",", names));
 			if (!stopOnOp) {
-				command.add("--op-finder-continue");
+				args.add("--op-finder-continue");
 			}
 			for (String opCommand : opCommands) {
 				if (opCommand == null || opCommand.isBlank()) {
 					continue;
 				}
-				command.add("--op-finder-command");
-				command.add(opCommand.strip());
+				args.add("--op-finder-command");
+				args.add(opCommand.strip());
 			}
-
-			Process process;
-			try {
-				process = new ProcessBuilder(command)
-					.directory(directory.toFile())
-					.redirectErrorStream(true)
-					.start();
-			} catch (IOException e) {
-				return new Result(false, "Could not start " + String.join(" ", command) + ": " + e.getMessage());
-			}
-
-			int timeoutSeconds = Math.max(120, Math.min(1800, names.size() * 25 + 60));
-			CompletableFuture<Result> done = new CompletableFuture<>();
-			CompletableFuture<String> output = CompletableFuture.supplyAsync(
-				() -> readOpOutput(process.getInputStream(), listener, done));
-			try {
-				if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
-					process.destroyForcibly();
-					try {
-						output.get(1, TimeUnit.SECONDS);
-					} catch (Exception ignored) {
-						// Process was killed; the timeout is the useful error.
-					}
-					return new Result(false, "Op Finder timed out after " + timeoutSeconds + "s");
-				}
-				String text = output.get(5, TimeUnit.SECONDS);
-				Result result = done.getNow(null);
-				if (result != null) {
-					return result;
-				}
-				return new Result(false, lastLine(text, "exit code " + process.exitValue()));
-			} catch (InterruptedException e) {
-				Thread.currentThread().interrupt();
-				process.destroyForcibly();
-				return new Result(false, "Interrupted");
-			} catch (Exception e) {
-				process.destroyForcibly();
-				Throwable cause = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
-				return new Result(false, cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage());
-			}
+			return runFinder(directory, args, names.size(), "Op Finder", listener);
 		}, WORKER);
 	}
 
-	private static String readOpOutput(InputStream stream, Consumer<OpFinderEvent> listener, CompletableFuture<Result> done) {
+	static CompletableFuture<Result> findCoords(String address, List<String> names,
+	                                            Consumer<OpFinderEvent> listener) {
+		return CompletableFuture.supplyAsync(() -> {
+			Path directory = scannerDirectory();
+			if (directory == null) {
+				return new Result(false, "Set the scanner directory in Settings (the folder containing mcscan.py)");
+			}
+			List<String> args = new ArrayList<>();
+			args.add("--seen-coords");
+			args.add(address);
+			args.add(String.join(",", names));
+			return runFinder(directory, args, names.size(), "Seen coordinates", listener);
+		}, WORKER);
+	}
+
+	private static Result runFinder(Path directory, List<String> args, int nameCount,
+	                                String label, Consumer<OpFinderEvent> listener) {
+		List<String> command = new ArrayList<>();
+		command.addAll(pythonCommand());
+		command.add("mcscan.py");
+		command.addAll(args);
+
+		Process process;
+		try {
+			process = new ProcessBuilder(command)
+				.directory(directory.toFile())
+				.redirectErrorStream(true)
+				.start();
+		} catch (IOException e) {
+			return new Result(false, "Could not start " + String.join(" ", command) + ": " + e.getMessage());
+		}
+
+		int timeoutSeconds = Math.max(120, Math.min(1800, nameCount * 25 + 60));
+		CompletableFuture<Result> done = new CompletableFuture<>();
+		CompletableFuture<String> output = CompletableFuture.supplyAsync(
+			() -> readOpOutput(process.getInputStream(), listener, done, label));
+		try {
+			if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+				process.destroyForcibly();
+				try {
+					output.get(1, TimeUnit.SECONDS);
+				} catch (Exception ignored) {
+					// Process was killed; the timeout is the useful error.
+				}
+				return new Result(false, label + " timed out after " + timeoutSeconds + "s");
+			}
+			String text = output.get(5, TimeUnit.SECONDS);
+			Result result = done.getNow(null);
+			if (result != null) {
+				return result;
+			}
+			return new Result(false, lastLine(text, "exit code " + process.exitValue()));
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			process.destroyForcibly();
+			return new Result(false, "Interrupted");
+		} catch (Exception e) {
+			process.destroyForcibly();
+			Throwable cause = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
+			return new Result(false, cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage());
+		}
+	}
+
+	private static String readOpOutput(InputStream stream, Consumer<OpFinderEvent> listener,
+	                                   CompletableFuture<Result> done, String label) {
 		StringBuilder tail = new StringBuilder();
 		try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
 			String line;
@@ -270,7 +293,7 @@ final class ScannerRunner {
 							&& object.get("ok").getAsBoolean();
 						String error = stringMember(object, "error");
 						done.complete(new Result(ok,
-							ok ? "Op Finder complete" : (error.isEmpty() ? "Op Finder failed" : error)));
+							ok ? label + " complete" : (error.isEmpty() ? label + " failed" : error)));
 					}
 				} catch (RuntimeException ignored) {
 					// Keep malformed lines in tail for the final error message.

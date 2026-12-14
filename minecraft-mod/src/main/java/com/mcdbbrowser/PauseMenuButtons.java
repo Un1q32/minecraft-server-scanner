@@ -56,6 +56,9 @@ final class PauseMenuButtons {
 		widgets.add(Button.builder(Component.literal("Activity"),
 			button -> minecraft.gui.setScreen(new ActivityScreen(screen, hostAndPort)))
 			.bounds(MARGIN, MARGIN + 5 * SPACING, WIDTH, HEIGHT).build());
+		widgets.add(Button.builder(Component.literal("Seen Coords"),
+			button -> SeenCoordsFinder.run(minecraft, hostAndPort))
+			.bounds(MARGIN, MARGIN + 6 * SPACING, WIDTH, HEIGHT).build());
 	}
 
 	/** Fabric re-fires AFTER_INIT on resize, and resize keeps the existing widgets. */
