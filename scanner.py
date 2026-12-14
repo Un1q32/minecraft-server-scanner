@@ -6557,7 +6557,7 @@ def _op_finder_ids(protocol):
             "play_chat_command": 7,
             "play_disconnect": 32,
         }
-    if p == 776:
+    if p in (775, 776):
         return {
             "login_options": False,
             "compression_immediate": True,
@@ -6571,7 +6571,7 @@ def _op_finder_ids(protocol):
             "play_chat_command": 7,
             "play_disconnect": 32,
         }
-    if p == 773:
+    if p in (773, 774):
         return {
             "login_options": False,
             "compression_immediate": True,
