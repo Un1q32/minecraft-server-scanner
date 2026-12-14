@@ -32,7 +32,24 @@ final class SeenCoordsFinder {
 					chat(minecraft, "Seen coordinates: no seen names for this server");
 					BUSY.set(false);
 				} else {
-					List<String> sorted = names.stream().sorted(String.CASE_INSENSITIVE_ORDER).toList();
+					String currentName = null;
+					try {
+						if (minecraft.getUser() != null) {
+							currentName = minecraft.getUser().getName();
+						}
+					} catch (RuntimeException ignored) {
+						// Fall back to checking every name if the account is unavailable.
+					}
+					String skipName = currentName;
+					List<String> sorted = names.stream()
+						.filter(name -> skipName == null || !name.equalsIgnoreCase(skipName))
+						.sorted(String.CASE_INSENSITIVE_ORDER)
+						.toList();
+					if (sorted.isEmpty()) {
+						chat(minecraft, "Seen coordinates: all seen names match your current account");
+						BUSY.set(false);
+						return;
+					}
 					chat(minecraft, String.format(Locale.ROOT,
 						"Seen coordinates for %s (%,d name(s)):", hostAndPort, sorted.size()));
 					ScannerRunner.findCoords(hostAndPort, sorted, event -> {
