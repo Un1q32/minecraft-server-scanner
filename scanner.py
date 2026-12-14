@@ -5269,15 +5269,47 @@ def recv_status_json(sock, limit=MAX_STATUS_RESPONSE_BYTES):
         buf.extend(recv_bounded(sock, end - len(buf), limit))
         return bytes(buf[pos3:end])
 
+
+def _text_component_plain(value):
+    """Flatten a chat component to its visible text, preserving order.
+
+    Unlike minecraft_text_component_to_plain(), this does not insert spaces:
+    MOTDs concatenate sibling components, so adding separators would change
+    the text the server actually displays.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.startswith("{") or stripped.startswith("["):
+            try:
+                decoded = json.loads(stripped)
+            except Exception:
+                return value
+            if isinstance(decoded, (dict, list)):
+                return _text_component_plain(decoded)
+        return value
+    if isinstance(value, list):
+        return "".join(_text_component_plain(item) for item in value)
+    if isinstance(value, dict):
+        parts = []
+        if "text" in value:
+            parts.append(str(value.get("text") or ""))
+        translate = value.get("translate")
+        if translate:
+            parts.append(MC_TRANSLATE_MESSAGES.get(str(translate), str(translate)))
+        if value.get("with"):
+            parts.append("".join(
+                _text_component_plain(item) for item in value.get("with") or []))
+        if value.get("extra"):
+            parts.append("".join(
+                _text_component_plain(item) for item in value.get("extra") or []))
+        return "".join(parts)
+    return str(value)
+
+
 def parse_description(desc):
-    if isinstance(desc, str):
-        return sanitize_motd(desc)
-    elif isinstance(desc, dict):
-        if 'text' in desc:
-            return sanitize_motd(desc['text'])
-        elif 'extra' in desc:
-            return sanitize_motd(''.join([x.get('text', '') for x in desc['extra']]))
-    return ''
+    return sanitize_motd(_text_component_plain(desc))
 
 def ping_server(entry, proxy=None, persist=True, timeout=None):
     if _SHUTDOWN.is_set():
