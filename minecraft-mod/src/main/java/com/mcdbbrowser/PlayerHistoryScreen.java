@@ -1,7 +1,9 @@
 package com.mcdbbrowser;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CompletionException;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -41,7 +43,10 @@ public class PlayerHistoryScreen extends Screen {
 	private Button copyButton;
 	private @Nullable Button loginButton;
 	private @Nullable Button meteorButton;
+	private @Nullable Button opFinderButton;
 	private boolean meteorBusy;
+	private boolean opFinderBusy;
+	private final Map<String, String> opResults = new HashMap<>();
 
 	public PlayerHistoryScreen(Screen parent, String hostAndPort) {
 		super(Component.literal("Seen names: " + hostAndPort));
@@ -59,7 +64,7 @@ public class PlayerHistoryScreen extends Screen {
 		this.list = this.addRenderableWidget(new NameList(this.width, this.height - FOOTER_HEIGHT - LIST_TOP, LIST_TOP));
 		this.refreshList();
 
-		int buttonCount = METEOR_LOADED ? 4 : 2;
+		int buttonCount = METEOR_LOADED ? 5 : 3;
 		int footerY = this.height - 28;
 		int buttonWidth = Math.max(70,
 			Math.min(BUTTON_WIDTH, (this.width - 2 * MARGIN - (buttonCount - 1) * GAP) / buttonCount));
@@ -72,6 +77,9 @@ public class PlayerHistoryScreen extends Screen {
 			x += step;
 		}
 		this.copyButton = this.addRenderableWidget(Button.builder(Component.literal("Copy Name"), button -> this.copySelected())
+			.bounds(x, footerY, buttonWidth, ROW_HEIGHT).build());
+		x += step;
+		this.opFinderButton = this.addRenderableWidget(Button.builder(Component.literal("Op Finder"), button -> this.runOpFinder())
 			.bounds(x, footerY, buttonWidth, ROW_HEIGHT).build());
 		x += step;
 		if (METEOR_LOADED) {
@@ -180,20 +188,71 @@ public class PlayerHistoryScreen extends Screen {
 		}));
 	}
 
+	private void runOpFinder() {
+		if (this.opFinderBusy || this.meteorBusy || this.names == null || this.names.isEmpty()) {
+			return;
+		}
+		List<String> names = List.copyOf(this.names);
+		this.opFinderBusy = true;
+		this.opResults.clear();
+		this.showStatus("Op Finder: starting...", GRAY);
+		ScannerRunner.findOps(this.hostAndPort, names, event -> this.minecraft.execute(() -> {
+			if ("result".equals(event.type())) {
+				this.opResults.put(event.name(), event.outcome());
+				this.showStatus(String.format(Locale.ROOT, "Op Finder: checked %d / %d",
+					this.opResults.size(), names.size()), GRAY);
+			} else if ("status".equals(event.type())) {
+				this.showStatus("Op Finder: " + event.message(), GRAY);
+			}
+		})).whenComplete((result, throwable) -> this.minecraft.execute(() -> {
+			this.opFinderBusy = false;
+			if (throwable != null) {
+				McdbBrowserClient.LOGGER.error("Op Finder failed for {}", this.hostAndPort, throwable);
+				Throwable cause = throwable instanceof CompletionException && throwable.getCause() != null ? throwable.getCause() : throwable;
+				this.showStatus("Op Finder failed: " + (cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage()), RED);
+			} else if (result == null || !result.ok()) {
+				this.showStatus("Op Finder failed: " + (result == null ? "unknown error" : result.message()), RED);
+			} else {
+				long ops = this.opResults.values().stream().filter("op"::equals).count();
+				long notOps = this.opResults.values().stream().filter("no_op"::equals).count();
+				this.showStatus(String.format(Locale.ROOT, "Op Finder complete: %,d OP, %,d not OP", ops, notOps), GREEN);
+			}
+		}));
+	}
+
+	private int colorFor(String name) {
+		String outcome = this.opResults.get(name);
+		if ("op".equals(outcome)) {
+			return GREEN;
+		}
+		if ("no_op".equals(outcome)) {
+			return RED;
+		}
+		return WHITE;
+	}
+
 	private void showStatus(String text, int color) {
-		this.status = text;
+		String value = text == null ? "" : text.replace('\r', ' ').replace('\n', ' ').strip();
+		if (value.length() > 180) {
+			value = value.substring(0, 177) + "...";
+		}
+		this.status = value;
 		this.statusColor = color;
 	}
 
 	@Override
 	public void tick() {
 		boolean hasSelection = this.list.getSelected() != null;
+		boolean busy = this.meteorBusy || this.opFinderBusy;
 		this.copyButton.active = hasSelection;
 		if (this.loginButton != null) {
-			this.loginButton.active = !this.meteorBusy && hasSelection;
+			this.loginButton.active = !busy && hasSelection;
 		}
 		if (this.meteorButton != null) {
-			this.meteorButton.active = !this.meteorBusy && !this.list.children().isEmpty();
+			this.meteorButton.active = !busy && !this.list.children().isEmpty();
+		}
+		if (this.opFinderButton != null) {
+			this.opFinderButton.active = !busy && this.names != null && !this.names.isEmpty();
 		}
 	}
 
@@ -261,7 +320,8 @@ public class PlayerHistoryScreen extends Screen {
 			}
 
 			public void extractContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, boolean hovered, float a) {
-				graphics.text(PlayerHistoryScreen.this.font, this.name, this.getContentX(), this.getContentY(), WHITE);
+				graphics.text(PlayerHistoryScreen.this.font, this.name, this.getContentX(), this.getContentY(),
+					PlayerHistoryScreen.this.colorFor(this.name));
 			}
 
 			@Override

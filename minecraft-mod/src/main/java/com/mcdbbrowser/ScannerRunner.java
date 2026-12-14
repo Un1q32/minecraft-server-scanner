@@ -18,15 +18,18 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import com.google.gson.Gson;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.jspecify.annotations.Nullable;
 import org.sqlite.SQLiteConfig;
 import org.sqlite.SQLiteDataSource;
 import org.sqlite.SQLiteOpenMode;
 
 /**
- * Runs the bundled mcscan.py commands used by the Rescan, Recheck Whitelist
- * and Sync DB buttons. The scanner keeps its own servers.db and netdb.json in
- * the extracted mcdbbrowser/scanner directory.
+ * Runs the bundled mcscan.py commands used by the Rescan, Recheck Whitelist,
+ * Sync DB and Op Finder buttons. The scanner keeps its own servers.db and
+ * netdb.json in the extracted mcdbbrowser/scanner directory.
  */
 final class ScannerRunner {
 	private static final int SCAN_TIMEOUT_SECONDS = 180;
@@ -35,6 +38,7 @@ final class ScannerRunner {
 	private static final int MAX_STATUS_CHARS = 120;
 	private static final String CREDENTIALS_HINT =
 		"Set the shared DB URL and token in Settings > Shared DB Credentials";
+	private static final Gson GSON = new Gson();
 
 	private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(runnable -> {
 		Thread thread = new Thread(runnable, "MCDB Scanner");
@@ -46,6 +50,9 @@ final class ScannerRunner {
 	}
 
 	record Result(boolean ok, String message) {
+	}
+
+	record OpFinderEvent(String type, String name, String outcome, String message) {
 	}
 
 	static CompletableFuture<Result> rescan(String address, Consumer<String> progress) {
@@ -165,6 +172,111 @@ final class ScannerRunner {
 			Result sync = runStep(List.of("--sync"), SYNC_TIMEOUT_SECONDS, progress);
 			return sync.ok() ? new Result(true, "Shared DB synced") : sync;
 		}, WORKER);
+	}
+
+	static CompletableFuture<Result> findOps(String address, List<String> names, Consumer<OpFinderEvent> listener) {
+		return CompletableFuture.supplyAsync(() -> {
+			Path directory = scannerDirectory();
+			if (directory == null) {
+				return new Result(false, "Set the scanner directory in Settings (the folder containing mcscan.py)");
+			}
+			List<String> command = new ArrayList<>();
+			command.addAll(pythonCommand());
+			command.add("mcscan.py");
+			command.add("--op-finder");
+			command.add(address);
+			command.add(GSON.toJson(names));
+
+			Process process;
+			try {
+				process = new ProcessBuilder(command)
+					.directory(directory.toFile())
+					.redirectErrorStream(true)
+					.start();
+			} catch (IOException e) {
+				return new Result(false, "Could not start " + String.join(" ", command) + ": " + e.getMessage());
+			}
+
+			int timeoutSeconds = Math.max(120, Math.min(1800, names.size() * 25 + 60));
+			CompletableFuture<Result> done = new CompletableFuture<>();
+			CompletableFuture<String> output = CompletableFuture.supplyAsync(
+				() -> readOpOutput(process.getInputStream(), listener, done));
+			try {
+				if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+					process.destroyForcibly();
+					try {
+						output.get(1, TimeUnit.SECONDS);
+					} catch (Exception ignored) {
+						// Process was killed; the timeout is the useful error.
+					}
+					return new Result(false, "Op Finder timed out after " + timeoutSeconds + "s");
+				}
+				String text = output.get(5, TimeUnit.SECONDS);
+				Result result = done.getNow(null);
+				if (result != null) {
+					return result;
+				}
+				return new Result(false, lastLine(text, "exit code " + process.exitValue()));
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+				process.destroyForcibly();
+				return new Result(false, "Interrupted");
+			} catch (Exception e) {
+				process.destroyForcibly();
+				Throwable cause = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
+				return new Result(false, cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage());
+			}
+		}, WORKER);
+	}
+
+	private static String readOpOutput(InputStream stream, Consumer<OpFinderEvent> listener, CompletableFuture<Result> done) {
+		StringBuilder tail = new StringBuilder();
+		try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+			String line;
+			while ((line = reader.readLine()) != null) {
+				line = line.strip();
+				if (line.isEmpty()) {
+					continue;
+				}
+				tail.append(line).append('\n');
+				if (tail.length() > 4096) {
+					tail.delete(0, tail.length() - 4096);
+				}
+				if (!line.startsWith("{")) {
+					continue;
+				}
+				try {
+					JsonObject object = JsonParser.parseString(line).getAsJsonObject();
+					String event = stringMember(object, "event");
+					if ("result".equals(event)) {
+						listener.accept(new OpFinderEvent("result", stringMember(object, "name"),
+							stringMember(object, "outcome"), stringMember(object, "message")));
+					} else if ("status".equals(event)) {
+						listener.accept(new OpFinderEvent("status", "", "", stringMember(object, "message")));
+					} else if ("done".equals(event)) {
+						boolean ok = object.has("ok") && !object.get("ok").isJsonNull()
+							&& object.get("ok").getAsBoolean();
+						String error = stringMember(object, "error");
+						done.complete(new Result(ok,
+							ok ? "Op Finder complete" : (error.isEmpty() ? "Op Finder failed" : error)));
+					}
+				} catch (RuntimeException ignored) {
+					// Keep malformed lines in tail for the final error message.
+				}
+			}
+		} catch (IOException e) {
+			// The process is gone; the exit code or JSON done event is the signal.
+		}
+		return tail.toString();
+	}
+
+	private static String stringMember(JsonObject object, String name) {
+		try {
+			return object.has(name) && !object.get(name).isJsonNull()
+				? object.get(name).getAsString() : "";
+		} catch (RuntimeException e) {
+			return "";
+		}
 	}
 
 	private static Result runStep(List<String> args, int timeoutSeconds, Consumer<String> progress) {

@@ -18,6 +18,10 @@ separated -- e.g. "1.0.0.0/8, AS13335, mc.example.com".
   mcscan.py --recheck-cracked IP:PORT ...
                                     probe cracked/online mode with a minimal
                                     login handshake
+  mcscan.py --op-finder IP:PORT JSON_NAMES
+                                    log in as each cracked username and report
+                                    gamemode-switcher (op) permission as JSON
+                                    lines
   mcscan.py --set-whitelist IP:PORT LABEL
                                     store a whitelist verdict observed directly
   mcscan.py --rescan IP:PORT ...    re-ping those servers, update local DB
@@ -45,6 +49,7 @@ automatic retry).
 
 import argparse
 import csv
+import json
 import os
 import sys
 import threading
@@ -1068,6 +1073,40 @@ def cmd_continuous(args):
     )
 
 
+def cmd_op_finder(spec):
+    """Check which names have gamemode-switcher permission on a cracked server."""
+    def emit(event):
+        print(json.dumps(event, separators=(",", ":")), flush=True)
+
+    try:
+        address = str(spec[0] or "").strip()
+        names = json.loads(spec[1])
+        if not isinstance(names, list):
+            raise ValueError("names must be a JSON array")
+        host, port = scanner.split_host_port(address)
+    except Exception as exc:
+        emit({"event": "done", "ok": False,
+              "error": f"Invalid --op-finder arguments: {exc}",
+              "results": {}})
+        return 2
+    try:
+        result = scanner.find_ops(
+            host, port, names,
+            on_status=lambda message: emit(
+                {"event": "status", "message": message}),
+            on_result=lambda name, outcome, message: emit(
+                {"event": "result", "name": name, "outcome": outcome,
+                 "message": message or ""}),
+            stop_event=_CLI_STOP,
+        )
+    except Exception as exc:
+        result = {"ok": False, "error": str(exc), "results": {}}
+    emit({"event": "done", "ok": bool(result.get("ok")),
+          "error": result.get("error", ""),
+          "results": result.get("results", {})})
+    return 0 if result.get("ok") else 1
+
+
 def cmd_whitelist_loop(args):
     """Run the slow whitelist filler loop. Returns exit code."""
     try:
@@ -1145,6 +1184,11 @@ def main(argv=None):
         "--set-cracked", nargs=2, metavar=("IP:PORT", "LABEL"), default=None,
         help="store a cracked verdict observed from a real client join "
              "(yes/no/unknown)")
+    parser.add_argument(
+        "--op-finder", nargs=2, metavar=("IP:PORT", "NAMES_JSON"),
+        default=None,
+        help="log in to a cracked server as each name and report which have "
+             "gamemode-switcher permission; prints JSON lines")
     parser.add_argument(
         "--rescan", nargs="+", metavar="IP:PORT", default=None,
         help="re-ping these servers and update the local DB (status ping "
@@ -1263,6 +1307,7 @@ def main(argv=None):
             and args.import_prism is None \
             and args.recheck_whitelist is None and args.set_whitelist is None \
             and args.recheck_cracked is None and args.set_cracked is None \
+            and args.op_finder is None \
             and args.rescan is None \
             and not args.download_db and not args.vacuum_db \
             and not args.dedupe and not args.prune_activity:
@@ -1325,6 +1370,8 @@ def main(argv=None):
             rc = cmd_recheck_cracked(args.recheck_cracked) or rc
         if args.set_cracked is not None:
             rc = cmd_set_cracked(*args.set_cracked) or rc
+        if args.op_finder is not None:
+            rc = cmd_op_finder(args.op_finder) or rc
         if args.rescan is not None:
             rc = cmd_rescan(args.rescan) or rc
         if (args.continuous or args.high_res or args.local_continuous

@@ -5476,6 +5476,15 @@ LOGIN_PACKET_BUDGET = 64
 LOGIN_PROBE_DEADLINE = 8.0
 WHITELIST_PROBE_DEADLINE = 20.0
 DEFAULT_STATUS_PROTOCOL = 773
+OP_FINDER_PACKET_LIMIT = 2 * 1024 * 1024
+OP_FINDER_DECOMPRESSED_LIMIT = 4 * 1024 * 1024
+OP_FINDER_PROBE_DEADLINE = 12.0
+OP_FINDER_PLAY_GRACE = 1.5
+OP_FINDER_CONNECT_TIMEOUT = 6.0
+OP_FINDER_SECOND_JOIN_DELAY = 0.5
+OP_FINDER_SETTLE_DELAY = 0.3
+OP_FINDER_THROTTLE_DELAYS = (5.0, 15.0)
+OP_FINDER_MAX_PARALLEL = 64
 USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_]{1,16}$")
 # Fixed login name for offline (no-account) probes: a real-looking username
 # so servers don't reject odd characters, and random names stay out of their
@@ -6385,6 +6394,587 @@ def whitelist_login_probe(host, port=25565, account=None, protocol=None, proxy=N
                 return result, message
             continue
         return result, message
+
+# ==================== OP FINDER ====================
+
+def _op_finder_ids(protocol):
+    """Packet IDs for the 26.2/26.3/26.4 play + configuration protocols."""
+    try:
+        p = int(protocol)
+    except Exception:
+        return None
+    if p >= 778:
+        return {
+            "login_options": True,
+            "compression_immediate": False,
+            "config_known_packs": 15,
+            "config_code_of_conduct": 20,
+            "play_entity_event": 35,
+            "play_login": 51,
+            "play_keep_alive": 46,
+            "play_disconnect": 33,
+        }
+    if p == 777:
+        return {
+            "login_options": False,
+            "compression_immediate": True,
+            "config_known_packs": 15,
+            "config_code_of_conduct": 20,
+            "play_entity_event": 34,
+            "play_login": 50,
+            "play_keep_alive": 45,
+            "play_disconnect": 32,
+        }
+    if p == 776:
+        return {
+            "login_options": False,
+            "compression_immediate": True,
+            "config_known_packs": 14,
+            "config_code_of_conduct": 19,
+            "play_entity_event": 34,
+            "play_login": 49,
+            "play_keep_alive": 44,
+            "play_disconnect": 32,
+        }
+    return None
+
+
+def _op_is_throttle_reason(reason):
+    low = (reason or "").lower()
+    return (
+        "throttl" in low
+        or "too fast" in low
+        or "too many connection" in low
+        or ("wait" in low and "reconnect" in low)
+        or "rate limit" in low
+    )
+
+
+def _op_send(sock, body, compression_threshold):
+    if compression_threshold >= 0:
+        if len(body) >= compression_threshold:
+            payload = varint_encode(len(body)) + zlib.compress(body)
+        else:
+            payload = varint_encode(0) + body
+    else:
+        payload = body
+    sock.sendall(varint_encode(len(payload)) + payload)
+
+
+def _op_recv(sock, compression_threshold):
+    packet_length = recv_varint(sock)
+    if packet_length < 0 or packet_length > OP_FINDER_PACKET_LIMIT:
+        raise ValueError(
+            f"Refusing OP finder packet of {packet_length} bytes")
+    packet_data = recv_exact(
+        sock, packet_length, limit=OP_FINDER_PACKET_LIMIT)
+    if compression_threshold >= 0:
+        data_len, pos = read_varint_from_bytes(packet_data, 0)
+        if data_len == 0:
+            buf = packet_data[pos:]
+        else:
+            if data_len > OP_FINDER_DECOMPRESSED_LIMIT:
+                raise ValueError("Decompressed OP finder packet too large")
+            buf = bounded_decompress(
+                packet_data[pos:], data_len,
+                limit=OP_FINDER_DECOMPRESSED_LIMIT)
+    else:
+        buf = packet_data
+    packet_id, pos = read_varint_from_bytes(buf, 0)
+    return packet_id, buf, pos
+
+
+def _op_client_information_body():
+    body = bytearray()
+    body += varint_encode(0)                 # configuration Client Information id
+    body += write_string("en_us")
+    body += bytes([2])                       # view distance
+    body += varint_encode(0)                 # chat visibility FULL
+    body += bytes([1])                       # chat colors
+    body += bytes([0])                       # model customisation
+    body += varint_encode(1)                 # main hand RIGHT
+    body += bytes([0])                       # text filtering enabled
+    body += bytes([0])                       # allows listing
+    body += varint_encode(0)                 # particle status ALL
+    return bytes(body)
+
+
+def _op_probe(host, port, username, protocol, proxy=None):
+    """Log in as one offline username and check the gamemode-switcher permission.
+
+    Returns a dict with ``outcome`` in ``op``/``no_op``/``throttled``/
+    ``disconnect``/``online``/``error`` and a human-readable ``message``.
+    """
+    ids = _op_finder_ids(protocol)
+    if ids is None:
+        return {"outcome": "error",
+                "message": f"Unsupported protocol {protocol}"}
+    if not USERNAME_PATTERN.match(username or ""):
+        return {"outcome": "error", "message": "Invalid username"}
+
+    sock = None
+    compression_threshold = -1
+    pending_compression = -1
+    try:
+        sock = open_connection(
+            host, port, proxy=proxy, timeout=OP_FINDER_CONNECT_TIMEOUT)
+        sock.settimeout(3.0)
+        handshake = (
+            varint_encode(0) +
+            varint_encode(protocol) +
+            write_string(host) +
+            struct.pack(">H", port) +
+            varint_encode(2)
+        )
+        sock.sendall(varint_encode(len(handshake)) + handshake)
+        login_start = build_login_start(username, protocol)
+        sock.sendall(varint_encode(len(login_start)) + login_start)
+
+        state = "login"
+        deadline = time.monotonic() + OP_FINDER_PROBE_DEADLINE
+        play_deadline = None
+        player_id = None
+        packets = 0
+        while True:
+            now = time.monotonic()
+            if now > deadline:
+                if state == "play" and player_id is not None:
+                    return {"outcome": "no_op",
+                            "message": "No gamemode-switcher permission"}
+                return {"outcome": "error",
+                        "message": "Timed out while checking permissions"}
+            if play_deadline is not None and now > play_deadline:
+                return {"outcome": "no_op",
+                        "message": "No gamemode-switcher permission"}
+            packets += 1
+            if packets > 2048:
+                return {"outcome": "error",
+                        "message": "Too many packets during login"}
+            try:
+                packet_id, buf, pos = _op_recv(
+                    sock, compression_threshold)
+            except socket.timeout:
+                if state == "play" and player_id is not None:
+                    return {"outcome": "no_op",
+                            "message": "No gamemode-switcher permission"}
+                return {"outcome": "error",
+                        "message": "Timed out during login"}
+
+            if state == "login":
+                if packet_id == 3:  # Set/Setup Compression
+                    thr, _ = read_varint_from_bytes(buf, pos)
+                    if thr >= 0:
+                        if ids["compression_immediate"]:
+                            compression_threshold = thr
+                        else:
+                            pending_compression = thr
+                    continue
+                if packet_id == 6 and ids["login_options"]:
+                    options = buf[pos] if pos < len(buf) else 0
+                    if options & 1:
+                        return {"outcome": "online",
+                                "message": "Server requires Mojang authentication"}
+                    if options & 2 and compression_threshold < 0:
+                        # Outbound compression is enabled after the reply.
+                        _op_send(sock, varint_encode(5),
+                                 compression_threshold)
+                        if pending_compression >= 0:
+                            compression_threshold = pending_compression
+                    else:
+                        _op_send(sock, varint_encode(5),
+                                 compression_threshold)
+                    continue
+                if packet_id == 2:  # Login Success/Finished
+                    if ids["login_options"]:
+                        options = buf[-1] if len(buf) > pos else 0
+                        # The server enables compression after receiving the
+                        # acknowledgement, so this packet is still uncompressed.
+                        _op_send(sock, varint_encode(3),
+                                 compression_threshold)
+                        if options & 1:
+                            return {"outcome": "online",
+                                    "message": "Server requires Mojang authentication"}
+                        if options & 2 and pending_compression >= 0:
+                            compression_threshold = pending_compression
+                    else:
+                        _op_send(sock, varint_encode(3),
+                                 compression_threshold)
+                    state = "config"
+                    _op_send(sock, _op_client_information_body(),
+                             compression_threshold)
+                    continue
+                if packet_id == 1:  # Encryption Request
+                    return {"outcome": "online",
+                            "message": "Server requires Mojang authentication"}
+                if packet_id == 4:  # Login Plugin Request
+                    try:
+                        transaction_id, p2 = read_varint_from_bytes(
+                            buf, pos)
+                        channel, _ = read_mc_string_from_bytes(buf, p2)
+                    except Exception:
+                        transaction_id, channel = 0, ""
+                    # Empty answer tells the server we do not implement it.
+                    answer = (varint_encode(2) +
+                              varint_encode(transaction_id) + b"\x00")
+                    _op_send(sock, answer, compression_threshold)
+                    continue
+                if packet_id == 0:  # Disconnect
+                    reason = parse_disconnect_reason(buf, pos)
+                    shown = display_text(reason or "Disconnected", 300)
+                    if _op_is_throttle_reason(reason):
+                        return {"outcome": "throttled", "message": shown}
+                    return {"outcome": "disconnect", "message": shown}
+                continue
+
+            if state == "config":
+                if packet_id == 2:
+                    reason = parse_disconnect_reason(buf, pos)
+                    shown = display_text(reason or "Disconnected", 300)
+                    if _op_is_throttle_reason(reason):
+                        return {"outcome": "throttled", "message": shown}
+                    return {"outcome": "disconnect", "message": shown}
+                if packet_id == 3:  # Finish Configuration
+                    _op_send(sock, varint_encode(3),
+                             compression_threshold)
+                    state = "play"
+                    continue
+                if packet_id == 4:  # Keep Alive
+                    _op_send(sock, varint_encode(4) + buf[pos:],
+                             compression_threshold)
+                    continue
+                if packet_id == 5:  # Ping
+                    _op_send(sock, varint_encode(5) + buf[pos:],
+                             compression_threshold)
+                    continue
+                if packet_id == ids["config_known_packs"]:
+                    _op_send(sock, varint_encode(7) + varint_encode(0),
+                             compression_threshold)
+                    continue
+                if packet_id == ids["config_code_of_conduct"]:
+                    _op_send(sock, varint_encode(9),
+                             compression_threshold)
+                    continue
+                if packet_id == 9:  # Resource Pack Push
+                    try:
+                        if len(buf) - pos >= 16:
+                            decline = (varint_encode(6) +
+                                       buf[pos:pos + 16] +
+                                       varint_encode(1))
+                            _op_send(sock, decline,
+                                     compression_threshold)
+                    except Exception:
+                        pass
+                    continue
+                continue
+
+            if state == "play":
+                if packet_id == ids["play_disconnect"]:
+                    reason = parse_disconnect_reason(buf, pos)
+                    shown = display_text(reason or "Disconnected", 300)
+                    if _op_is_throttle_reason(reason):
+                        return {"outcome": "throttled", "message": shown}
+                    return {"outcome": "disconnect", "message": shown}
+                if packet_id == ids["play_login"]:
+                    try:
+                        player_id = struct.unpack(
+                            ">i", buf[pos:pos + 4])[0]
+                    except Exception:
+                        player_id = None
+                    # Do not wait forever for a permission event; an
+                    # unprivileged client simply never receives one.
+                    if play_deadline is None:
+                        play_deadline = (
+                            time.monotonic() + OP_FINDER_PLAY_GRACE)
+                    continue
+                if packet_id == ids["play_entity_event"]:
+                    try:
+                        entity_id = struct.unpack(
+                            ">i", buf[pos:pos + 4])[0]
+                        event_id = struct.unpack(
+                            ">b", buf[pos + 4:pos + 5])[0]
+                    except Exception:
+                        continue
+                    if player_id is None or entity_id != player_id:
+                        continue
+                    if 24 <= event_id <= 28:
+                        level = event_id - 24
+                        if level >= 2:
+                            return {
+                                "outcome": "op",
+                                "message": (
+                                    f"Gamemode switcher allowed "
+                                    f"(permission level {level})"),
+                                "permission_level": level,
+                            }
+                        return {
+                            "outcome": "no_op",
+                            "message": (
+                                f"No gamemode-switcher permission "
+                                f"(permission level {level})"),
+                            "permission_level": level,
+                        }
+                    continue
+                if packet_id == ids["play_keep_alive"]:
+                    _op_send(sock, varint_encode(28) + buf[pos:],
+                             compression_threshold)
+                    continue
+                continue
+    except socket.timeout:
+        return {"outcome": "error",
+                "message": "Timed out during login"}
+    except Exception as exc:
+        return {"outcome": "error",
+                "message": display_text(str(exc) or "Connection failed", 300)}
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+
+
+def find_ops(host, port, names, on_status=None, on_result=None,
+             stop_event=None):
+    """Try every seen name on a cracked server and report op permission.
+
+    The first connection runs alone.  The second joins after a short pause so
+    Paper-style connection throttling is detected before any parallel batch.
+    Once throttled, joins become sequential with 5 s spacing, escalating to
+    15 s if still throttled, then giving up on a third throttle.  On servers
+    with no throttle, the remaining names join in parallel in batches sized
+    to the server's free player slots.
+    """
+    def status(message):
+        if on_status:
+            try:
+                on_status(message)
+            except Exception:
+                pass
+
+    def result(name, outcome, message=""):
+        if on_result:
+            try:
+                on_result(name, outcome, message)
+            except Exception:
+                pass
+
+    def sleep(delay):
+        if delay <= 0:
+            return
+        if stop_event is not None:
+            if stop_event.wait(delay):
+                raise InterruptedError("stopped")
+        else:
+            time.sleep(delay)
+
+    results = {}
+
+    def finish(ok, error=""):
+        return {"ok": bool(ok), "error": error,
+                "results": dict(results)}
+
+    try:
+        clean_names = []
+        seen = set()
+        for raw in names or []:
+            name = "" if raw is None else str(raw).strip()
+            key = name.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            clean_names.append(name)
+        valid_names = []
+        for name in clean_names:
+            if USERNAME_PATTERN.match(name):
+                valid_names.append(name)
+            else:
+                results[name] = "invalid"
+                result(name, "invalid", "Invalid Java username")
+        if not valid_names:
+            return finish(False, "No valid usernames to test")
+
+        protocol, _sample, _hint, status_data = get_server_status_full(
+            host, port)
+        ids = _op_finder_ids(protocol)
+        if ids is None:
+            return finish(
+                False,
+                f"Unsupported server protocol {protocol}; "
+                "Op Finder supports Minecraft 26.2-26.4")
+        players = status_data.get("players") or {}
+        if not isinstance(players, dict):
+            players = {}
+        try:
+            max_players = int(players.get("max", 0) or 0)
+        except Exception:
+            max_players = 0
+        try:
+            online = max(0, int(players.get("online", 0) or 0))
+        except Exception:
+            online = 0
+        if max_players > 0:
+            free_slots = max(0, max_players - online)
+            if free_slots <= 0:
+                return finish(False, "Server is full")
+            batch_size = min(free_slots, OP_FINDER_MAX_PARALLEL)
+        else:
+            batch_size = 1
+        batch_size = max(1, int(batch_size))
+
+        total = len(valid_names)
+        status(f"Testing {total} name(s) on {host}:{port}")
+
+        # First join must succeed; a disconnect here means the server is
+        # refusing us (whitelist, ban, throttle, online-mode, etc.).
+        first = valid_names[0]
+        first_res = _op_probe(host, port, first, protocol)
+        outcome = first_res["outcome"]
+        results[first] = outcome
+        result(first, outcome, first_res.get("message", ""))
+        if outcome not in ("op", "no_op"):
+            reason = first_res.get("message") or "Disconnected"
+            if outcome == "online":
+                return finish(
+                    False, "Server requires Mojang authentication "
+                    "(not a cracked server)")
+            return finish(False, reason)
+
+        if total == 1:
+            return finish(True)
+
+        throttle_stage = 0       # 0 none, 1 5s, 2 15s
+        throttle_delay = 0.0
+        last_attempt_end = time.monotonic()
+
+        def retry_sequential(name):
+            nonlocal throttle_stage, throttle_delay, last_attempt_end
+            while True:
+                if throttle_delay > 0:
+                    wait = max(
+                        0.0,
+                        last_attempt_end + throttle_delay -
+                        time.monotonic())
+                    if wait > 0:
+                        status(
+                            f"Waiting {throttle_delay:g}s between joins")
+                        sleep(wait)
+                attempt = _op_probe(host, port, name, protocol)
+                last_attempt_end = time.monotonic()
+                out = attempt["outcome"]
+                if out == "throttled":
+                    if throttle_stage >= 2:
+                        reason = attempt.get("message") or "throttled"
+                        raise RuntimeError(
+                            "Server kept throttling connections after "
+                            f"5s and 15s retries ({reason})")
+                    throttle_stage += 1
+                    throttle_delay = OP_FINDER_THROTTLE_DELAYS[
+                        throttle_stage - 1]
+                    status(
+                        "Server throttled connections; switching to "
+                        f"{throttle_delay:g}s between joins")
+                    continue
+                return attempt
+
+        # Second join after a slight pause, specifically to detect Paper's
+        # connection throttle before opening parallel batches.
+        second = valid_names[1]
+        sleep(OP_FINDER_SETTLE_DELAY + OP_FINDER_SECOND_JOIN_DELAY)
+        second_res = retry_sequential(second)
+        second_out = second_res["outcome"]
+        results[second] = second_out
+        result(second, second_out, second_res.get("message", ""))
+        if second_out == "online":
+            return finish(
+                False, "Server requires Mojang authentication "
+                "(not a cracked server)")
+        if second_out in ("disconnect", "error"):
+            # The first join worked; a later kick is name-specific or
+            # transient, so keep testing the rest.
+            status(
+                f"{second}: {second_res.get('message') or second_out}")
+        sleep(OP_FINDER_SETTLE_DELAY)
+
+        remaining = valid_names[2:]
+        retry_queue = []
+        index = 0
+        while index < len(remaining) or retry_queue:
+            if throttle_delay > 0:
+                # Sequential paced mode after throttling.
+                name = (retry_queue.pop(0) if retry_queue
+                        else remaining[index])
+                if not retry_queue:
+                    index += 1
+                attempt = retry_sequential(name)
+                out = attempt["outcome"]
+                results[name] = out
+                result(name, out, attempt.get("message", ""))
+                if out == "online":
+                    return finish(
+                        False,
+                        "Server requires Mojang authentication "
+                        "(not a cracked server)")
+                if out in ("disconnect", "error"):
+                    status(f"{name}: {attempt.get('message') or out}")
+                sleep(OP_FINDER_SETTLE_DELAY)
+                continue
+
+            batch = remaining[index:index + batch_size]
+            index += len(batch)
+            if not batch:
+                break
+            status(f"Joining {len(batch)} name(s) in parallel")
+            with ThreadPoolExecutor(
+                    max_workers=max(1, len(batch))) as pool:
+                futures = {
+                    pool.submit(
+                        _op_probe, host, port, name, protocol): name
+                    for name in batch
+                }
+                throttled = []
+                aborted = None
+                for future, name in futures.items():
+                    try:
+                        attempt = future.result()
+                    except Exception as exc:
+                        attempt = {
+                            "outcome": "error",
+                            "message": display_text(str(exc), 300),
+                        }
+                    out = attempt["outcome"]
+                    if out == "throttled":
+                        throttled.append(name)
+                        continue
+                    results[name] = out
+                    result(name, out, attempt.get("message", ""))
+                    if out == "online":
+                        aborted = (
+                            "Server requires Mojang authentication "
+                            "(not a cracked server)")
+                    elif out in ("disconnect", "error"):
+                        status(f"{name}: {attempt.get('message') or out}")
+                last_attempt_end = time.monotonic()
+                if aborted:
+                    return finish(False, aborted)
+                if throttled:
+                    throttle_stage = 1
+                    throttle_delay = OP_FINDER_THROTTLE_DELAYS[0]
+                    status(
+                        "Server throttled connections; switching to "
+                        f"{throttle_delay:g}s between joins")
+                    retry_queue.extend(throttled)
+                    # Keep retry order deterministic.
+                    retry_queue.extend(remaining[index:])
+                    index = len(remaining)
+                    sleep(OP_FINDER_SETTLE_DELAY)
+                    continue
+                sleep(OP_FINDER_SETTLE_DELAY)
+        return finish(True)
+    except InterruptedError:
+        return finish(False, "Stopped")
+    except Exception as exc:
+        return finish(False, display_text(str(exc) or "Op Finder failed", 300))
+
 
 def whitelist_velocity_message(message):
     """True for kicks/messages that identify a Velocity proxy backend."""
