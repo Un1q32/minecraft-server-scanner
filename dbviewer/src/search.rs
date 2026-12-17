@@ -6,6 +6,7 @@
 //!
 //!   anarchy                 substring across ip/motd/version/whitelist/names
 //!   motd:"anarchy server"   contains (quotes keep spaces)
+//!   version="26.4"          exact match (quotes keep spaces)
 //!   ip:1.2.3.               prefix match
 //!   version~1.21            contains
 //!   cracked=yes             equality (yes/no map to Yes/No)
@@ -148,7 +149,7 @@ fn prefix_param(value: &str) -> String {
 /// field=None and operator="".
 fn split_term(term: &str) -> (Option<String>, &'static str, String) {
     // Longest operators first so ">=" wins over ">".
-    const OPS: &[&str] = &[">=", "<=", "!=", "!~", "~", "=", ">", "<", ":", "^"];
+    const OPS: &[&str] = &[">=", "<=", "==", "!=", "!~", "~", "=", ">", "<", ":", "^"];
     let bytes = term.as_bytes();
     for (i, ch) in term.char_indices() {
         if !(ch.is_ascii_alphanumeric() || ch == '_') {
@@ -203,7 +204,7 @@ fn cmp_sql(op: &str, col: &str, value: &str, params: &mut Vec<Value>) -> Option<
         Err(_) => return None,
     };
     let sql_op = match op {
-        "=" | ":" | "~" => "=",
+        "=" | "==" | ":" | "~" => "=",
         "!=" | "!~" => "!=",
         ">" => ">",
         ">=" => ">=",
@@ -225,7 +226,7 @@ fn age_sql(op: &str, col: &str, value: &str, params: &mut Vec<Value>) -> Option<
         None => {
             let ts = raw.parse::<i64>().ok()?;
             let sql_op = match op {
-                "=" | ":" | "~" => "=",
+                "=" | "==" | ":" | "~" => "=",
                 "!=" | "!~" => "!=",
                 ">" => ">",
                 ">=" => ">=",
@@ -243,7 +244,7 @@ fn age_sql(op: &str, col: &str, value: &str, params: &mut Vec<Value>) -> Option<
         "<=" => ">=",
         ">" => "<",
         ">=" => "<=",
-        "=" | ":" | "~" => "=",
+        "=" | "==" | ":" | "~" => "=",
         "!=" | "!~" => "!=",
         _ => return None,
     };
@@ -282,7 +283,7 @@ pub fn compile(input: &str) -> Result<(String, Vec<Value>), String> {
                 if let Some(col) = text_column(f) {
                     let negated = matches!(op, "!=" | "!~");
                     let want = if col == "cracked"
-                        && matches!(op, "=" | ":" | "~" | "!=" | "!~")
+                        && matches!(op, "=" | "==" | ":" | "~" | "!=" | "!~")
                     {
                         cracked_value(&value)
                     } else {
@@ -293,22 +294,30 @@ pub fn compile(input: &str) -> Result<(String, Vec<Value>), String> {
                         format!("(cracked {} ?)", if negated { "!=" } else { "=" })
                     } else {
                         let status = if col == "whitelist"
-                            && matches!(op, "=" | ":" | "!=" | "!~")
+                            && matches!(op, "=" | "==" | ":" | "!=" | "!~")
                         {
                             whitelist_prefix(&value)
                         } else {
                             None
                         };
-                        let pat = if let Some(prefix) = status {
-                            prefix.to_string()
-                        } else if op == "^" || (col == "ip_port" && op == ":") {
-                            prefix_param(&value)
+                        if let Some(prefix) = status {
+                            params.push(Value::Text(prefix.to_string()));
+                            format!("({col} {} ? ESCAPE '\\')",
+                                    if negated { "NOT LIKE" } else { "LIKE" })
+                        } else if matches!(op, "=" | "==" | "!=") {
+                            params.push(Value::Text(value.clone()));
+                            format!("({col} {} ? COLLATE NOCASE)",
+                                    if negated { "!=" } else { "=" })
                         } else {
-                            like_param(&value)
-                        };
-                        params.push(Value::Text(pat));
-                        format!("({col} {} ? ESCAPE '\\')",
-                                if negated { "NOT LIKE" } else { "LIKE" })
+                            let pat = if op == "^" || (col == "ip_port" && op == ":") {
+                                prefix_param(&value)
+                            } else {
+                                like_param(&value)
+                            };
+                            params.push(Value::Text(pat));
+                            format!("({col} {} ? ESCAPE '\\')",
+                                    if negated { "NOT LIKE" } else { "LIKE" })
+                        }
                     }
                 } else if f == "status" {
                     let negated = matches!(op, "!=" | "!~");
@@ -418,6 +427,37 @@ mod tests {
         match &params[0] {
             Value::Text(t) => assert_eq!(t, "%offline%"),
             _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn equals_matches_exact_text_while_colon_and_tilde_contain() {
+        for (query, expected) in [
+            ("version=\"26.4\"", "26.4"),
+            ("version==\"26.4\"", "26.4"),
+            ("version=\"Paper 26.4\"", "Paper 26.4"),
+        ] {
+            let (sql, params) = compile(query).unwrap();
+            assert!(sql.contains(" = ? COLLATE NOCASE"), "{query}: {sql}");
+            assert!(!sql.contains("LIKE"), "{query}: {sql}");
+            match &params[0] {
+                Value::Text(t) => assert_eq!(t, expected, "{query}"),
+                _ => panic!("expected text param"),
+            }
+        }
+        let (sql, params) = compile("version!=\"Paper 26.4\"").unwrap();
+        assert!(sql.contains(" != ? COLLATE NOCASE"), "{sql}");
+        match &params[0] {
+            Value::Text(t) => assert_eq!(t, "Paper 26.4"),
+            _ => panic!("expected text param"),
+        }
+        for query in ["version:\"26.4\"", "version~\"26.4\""] {
+            let (sql, params) = compile(query).unwrap();
+            assert!(sql.contains(" LIKE ?"), "{query}: {sql}");
+            match &params[0] {
+                Value::Text(t) => assert_eq!(t, "%26.4%"),
+                _ => panic!("expected text param"),
+            }
         }
     }
 

@@ -758,6 +758,8 @@ ApplicationWindow {
         "  whitelist and player names\n" +
         "motd:\"anarchy server\"\n" +
         "  field contains text\n" +
+        "version=\"26.4\"\n" +
+        "  field is exactly this\n" +
         "ip:1.2.3.\n" +
         "  IP / port prefix\n" +
         "version~1.21   cracked=yes\n" +

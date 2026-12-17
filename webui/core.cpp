@@ -680,7 +680,7 @@ std::string cmp_sql(const std::string &op, const std::string &col,
         return {};
     }
     std::string sql_op;
-    if (op == "=" || op == ":" || op == "~") sql_op = "=";
+    if (op == "=" || op == "==" || op == ":" || op == "~") sql_op = "=";
     else if (op == "!=" || op == "!~") sql_op = "!=";
     else if (op == ">") sql_op = ">";
     else if (op == ">=") sql_op = ">=";
@@ -706,7 +706,7 @@ std::string age_sql(const std::string &op, const std::string &col,
             return {};
         }
         std::string sql_op;
-        if (op == "=" || op == ":" || op == "~") sql_op = "=";
+        if (op == "=" || op == "==" || op == ":" || op == "~") sql_op = "=";
         else if (op == "!=" || op == "!~") sql_op = "!=";
         else if (op == ">") sql_op = ">";
         else if (op == ">=") sql_op = ">=";
@@ -725,7 +725,7 @@ std::string age_sql(const std::string &op, const std::string &col,
     else if (op == "<=") sql_op = ">=";
     else if (op == ">") sql_op = "<";
     else if (op == ">=") sql_op = "<=";
-    else if (op == "=" || op == ":" || op == "~") sql_op = "=";
+    else if (op == "=" || op == "==" || op == ":" || op == "~") sql_op = "=";
     else if (op == "!=" || op == "!~") sql_op = "!=";
     else {
         ok = false;
@@ -740,6 +740,7 @@ const char *whitelist_prefix(const std::string &value) {
     std::string v = lower_text(trim(value));
     if (v == "yes" || v == "true" || v == "whitelisted") return "Whitelisted:%";
     if (v == "no" || v == "false" || v == "not whitelisted") return "Not Whitelisted:%";
+    if (v == "velocity" || v == "proxy") return "Velocity:%";
     if (v == "unknown") return "Unknown:%";
     return nullptr;
 }
@@ -762,7 +763,7 @@ std::string bare_clause(const std::string &value, std::vector<Param> &params) {
 
 bool split_term(const std::string &term, std::string &field, std::string &op,
                 std::string &value) {
-    static const char *const OPS[] = {">=", "<=", "!=", "!~", "~", "=", ">", "<", ":", "^"};
+    static const char *const OPS[] = {">=", "<=", "==", "!=", "!~", "~", "=", ">", "<", ":", "^"};
     for (size_t i = 0; i < term.size(); ++i) {
         unsigned char c = static_cast<unsigned char>(term[i]);
         if (std::isalnum(c) || c == '_') {
@@ -815,7 +816,7 @@ bool compile_search(const std::string &input, std::string &where_sql,
             bool negated = op == "!=" || op == "!~";
             int cracked = -1;
             if (std::string(col) == "cracked" &&
-                (op == "=" || op == ":" || op == "~" || op == "!=" || op == "!~")) {
+                (op == "=" || op == "==" || op == ":" || op == "~" || op == "!=" || op == "!~")) {
                 cracked = cracked_value(value);
             }
             if (cracked >= 0) {
@@ -824,19 +825,25 @@ bool compile_search(const std::string &input, std::string &where_sql,
             } else {
                 const char *status = nullptr;
                 if (std::string(col) == "whitelist" &&
-                    (op == "=" || op == ":" || op == "!=" || op == "!~")) {
+                    (op == "=" || op == "==" || op == ":" || op == "!=" || op == "!~")) {
                     status = whitelist_prefix(value);
                 }
-                std::string pattern;
                 if (status) {
-                    pattern = status;
-                } else if (op == "^" || (std::string(col) == "ip_port" && op == ":")) {
-                    pattern = prefix_param(value);
+                    push_text(params, status);
+                    clause = std::string("(") + col + (negated ? " NOT LIKE ? ESCAPE '\\'" : " LIKE ? ESCAPE '\\'") + ")";
+                } else if (op == "=" || op == "==" || op == "!=") {
+                    push_text(params, value);
+                    clause = std::string("(") + col + (negated ? " != ? COLLATE NOCASE)" : " = ? COLLATE NOCASE)");
                 } else {
-                    pattern = like_param(value);
+                    std::string pattern;
+                    if (op == "^" || (std::string(col) == "ip_port" && op == ":")) {
+                        pattern = prefix_param(value);
+                    } else {
+                        pattern = like_param(value);
+                    }
+                    push_text(params, pattern);
+                    clause = std::string("(") + col + (negated ? " NOT LIKE ? ESCAPE '\\'" : " LIKE ? ESCAPE '\\'") + ")";
                 }
-                push_text(params, pattern);
-                clause = std::string("(") + col + (negated ? " NOT LIKE ? ESCAPE '\\'" : " LIKE ? ESCAPE '\\'") + ")";
             }
         } else if (field == "status") {
             long long want = online_value(value);

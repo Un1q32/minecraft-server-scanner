@@ -6,6 +6,7 @@ import java.util.Locale;
 
 /**
  * The same small search language as the Rust and web viewers.
+ * Text fields use "=" (or "==") for exact matches; ":" and "~" contain matches.
  *
  * The compiler emits a WHERE fragment with ? placeholders and the matching
  * parameter list; identifiers only come from the fixed tables below, so user
@@ -16,7 +17,7 @@ final class SearchQuery {
 	private static final List<String> BARE_COLUMNS = List.of(
 		"ip_port", "motd", "version", "whitelist", "players_now", "players_ever");
 	private static final String[] OPERATORS = {
-		">=", "<=", "!=", "!~", "~", "=", ">", "<", ":", "^"
+		">=", "<=", "==", "!=", "!~", "~", "=", ">", "<", ":", "^"
 	};
 
 	private SearchQuery() {
@@ -60,7 +61,7 @@ final class SearchQuery {
 		if (textColumn != null) {
 			boolean negated = op.equals("!=") || op.equals("!~");
 			if (textColumn.equals("cracked")
-					&& (op.equals("=") || op.equals(":") || op.equals("~")
+					&& (op.equals("=") || op.equals("==") || op.equals(":") || op.equals("~")
 						|| op.equals("!=") || op.equals("!~"))) {
 				Long cracked = crackedValue(value);
 				if (cracked != null) {
@@ -69,12 +70,20 @@ final class SearchQuery {
 				}
 			}
 			String status = textColumn.equals("whitelist")
-				&& (op.equals("=") || op.equals(":") || op.equals("!=") || op.equals("!~"))
+				&& (op.equals("=") || op.equals("==") || op.equals(":") || op.equals("!=") || op.equals("!~"))
 				? whitelistPrefix(value) : null;
-			String pattern;
 			if (status != null) {
-				pattern = status;
-			} else if (op.equals("^") || (textColumn.equals("ip_port") && op.equals(":"))) {
+				params.add(status);
+				return "(" + textColumn + (negated ? " NOT LIKE" : " LIKE")
+					+ " ? ESCAPE '\\')";
+			}
+			if (op.equals("=") || op.equals("==") || op.equals("!=")) {
+				params.add(value);
+				return "(" + textColumn + (negated ? " != ? COLLATE NOCASE" : " = ? COLLATE NOCASE")
+					+ ")";
+			}
+			String pattern;
+			if (op.equals("^") || (textColumn.equals("ip_port") && op.equals(":"))) {
 				pattern = prefixParam(value);
 			} else {
 				pattern = likeParam(value);
@@ -107,7 +116,7 @@ final class SearchQuery {
 					case "<=" -> ">=";
 					case ">" -> "<";
 					case ">=" -> "<=";
-					case "=", ":", "~" -> "=";
+					case "=", "==", ":", "~" -> "=";
 					case "!=", "!~" -> "!=";
 					default -> null;
 				};
@@ -144,7 +153,7 @@ final class SearchQuery {
 
 	private static String compareOp(String op) {
 		return switch (op) {
-			case "=", ":", "~" -> "=";
+			case "=", "==", ":", "~" -> "=";
 			case "!=", "!~" -> "!=";
 			case ">" -> ">";
 			case ">=" -> ">=";

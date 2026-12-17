@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "31";
+const ASSET_VERSION = "32";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -38,6 +38,8 @@ anarchy
   whitelist and player names
 motd:"anarchy server"
   field contains text
+version="26.4"
+  field is exactly this
 ip:1.2.3.
   IP / port prefix
 version~1.21   cracked=yes

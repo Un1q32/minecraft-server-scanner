@@ -732,6 +732,7 @@ MOTD, version, whitelist and sampled player names.
 
     anarchy                  anywhere in the text fields
     motd:"anarchy server"    field contains text (quotes keep spaces)
+    version="26.4"           field is exactly this (case-insensitive)
     ip:1.2.3.                IP/port prefix
     version~1.21             contains
     cracked=yes              status text (matches cached/heuristic too)
