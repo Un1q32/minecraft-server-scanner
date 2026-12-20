@@ -312,7 +312,7 @@ creation, create it with CPython first.
     python mcscan.py --continuous --ramdb    # shared queue, in-memory findings only
     python mcscan.py --local-continuous      # standalone self-tuning forever scan
     python mcscan.py --whitelist-loop        # slowly fill blank whitelist rows
-    python mcscan.py --high-res              # local rescan-focused, 5-minute player tier
+    python mcscan.py --high-res              # full-DB rescan-focused, every server each round
     python mcscan.py --revive-offline        # continuously rescan offline servers
     python mcscan.py --recheck-whitelist 1.2.3.4:25565  # probe whitelist status
     python mcscan.py --recheck-cracked 1.2.3.4:25565    # probe cracked/online mode
@@ -364,7 +364,7 @@ empty, then continues with the normal incremental sync of both DBs.
 
     python mcscan.py --continuous            # shared work queue (needs netdb.json)
     python mcscan.py --local-continuous      # standalone local scheduler
-    python mcscan.py --high-res              # local rescan-focused mode
+    python mcscan.py --high-res              # full-DB rescan every server
     python mcscan.py --revive-offline        # continuously rescan offline servers
 
 `--continuous` now uses the shared DB work queue: dbserver generates
@@ -425,13 +425,13 @@ with `slash0`.
 
 Rescan rounds revisit servers by age: a fast tier (every 10 minutes) for
 servers that currently have players online, then last pinged 2h-1d, 1-7d,
-7-30d, 30-365d, or over a year ago. `--high-res` (`--hi-res`) uses the same
-tiers but tightens the player tier from 10 minutes to 5 minutes and the
-recent tier from 2 hours to 30 minutes, giving active servers a
-high-resolution sighting history. High-res exact rescans use direct status
-handshakes (the Python backend) instead of masscan, so a missed SYN cannot
-be mistaken for an offline server; masscan is still used for the optional
-`/20` block fallback.
+7-30d, 30-365d, or over a year ago. `--high-res` (`--hi-res`) is a full-DB
+rescan mode: every known online and offline endpoint is selected and
+handshaked directly each round, ignoring the age tiers, offline sample cap,
+per-round direct-target cap, and scan-duration time box. High-res exact
+rescans use direct status handshakes (the Python backend) instead of
+masscan, so a missed SYN cannot be mistaken for an offline server; masscan
+is still used for the optional `/20` block fallback.
 
 Each server also has a local `last_rescanned` value in the
 `server_rescan(ip_port, last_rescanned)` side table. If fewer than 5,000
@@ -529,13 +529,15 @@ saved and a host that stays inconclusive is not retried for six hours.
 The batch is 100 servers per round and can be tuned with
 `--cracked-recheck N` (`0` disables it) or turned off entirely with
 `--no-cracked-recheck`. `--high-res`
-(`--hi-res`) is the rescan-focused local variant: it implies
-`--local-continuous`, uses `--rescan-every 1`, moves the player tier to 5
-minutes and the recent tier to 30 minutes. The older tiers keep their normal
-cadence. It also re-pings only the exact known IPs instead of diluting
-port-25565 hosts into `/20` blocks. `--force-block-rescan` forces up to
-4,096 `/20` blocks every rescan round, even when 5,000 or more exact rescans
-are due; blocks still use the six-hour coverage cooldown. The deep-port
+(`--hi-res`) is the full-DB rescan-focused local variant: it implies
+`--local-continuous`, uses `--rescan-every 1`, and selects every known
+online and offline endpoint each round instead of only due age tiers. It
+re-pings only the exact known IPs with direct status handshakes, includes
+all offline targets rather than a bounded sample, and runs the whole
+selection without the normal per-round time box or direct-target cap.
+`--force-block-rescan` forces up to 4,096 `/20` blocks every rescan round,
+even when 5,000 or more exact rescans are due; blocks still use the
+six-hour coverage cooldown. The deep-port
 strategies need masscan and root; without them the Python backend skips
 rounds whose probe count exceeds its cap.
 

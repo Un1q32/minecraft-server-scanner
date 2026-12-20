@@ -10318,12 +10318,30 @@ def scan_servers_gui(servers, on_start=None, on_result=None, on_progress=None, l
         workers = STATUS_WORKERS
     workers = min(max(1, workers), max(1, total))
     executor = ThreadPoolExecutor(max_workers=workers)
-    futures = {}
+    # Keep a bounded number of futures in flight instead of materializing one
+    # Future per target: huge direct rescan batches (hundreds of thousands of
+    # endpoints) would otherwise hold all their futures in memory before the
+    # first handshake even starts.
+    max_in_flight = max(workers * 2, 1)
+    pending = set()
+    target_of = {}
+    next_index = 0
     stopped = False
-    try:
-        futures = {executor.submit(task, s): s for s in filtered}
 
-        pending = set(futures)
+    def submit_more():
+        nonlocal next_index
+        while (not stopped and len(pending) < max_in_flight
+               and next_index < len(filtered)
+               and not _SHUTDOWN.is_set()
+               and not (stop_event is not None and stop_event.is_set())):
+            target = filtered[next_index]
+            next_index += 1
+            fut = executor.submit(task, target)
+            pending.add(fut)
+            target_of[fut] = target
+
+    try:
+        submit_more()
         while pending:
             if _SHUTDOWN.is_set() or (
                     stop_event is not None and stop_event.is_set()):
@@ -10336,12 +10354,14 @@ def scan_servers_gui(servers, on_start=None, on_result=None, on_progress=None, l
             fetched = []
             failed = []
             for fut in done_set:
+                target = target_of.pop(fut, None)
                 r = fut.result()
                 done += 1
                 fetched.append(r)
                 if r is None and (record_failures
                                   or failed_targets is not None):
-                    failed.append(futures[fut])
+                    if target is not None:
+                        failed.append(target)
             completed = [r for r in fetched if r]
             if completed and record_results:
                 try:
@@ -10378,6 +10398,7 @@ def scan_servers_gui(servers, on_start=None, on_result=None, on_progress=None, l
                 if on_progress:
                     try: on_progress(progress_done, total)
                     except Exception: pass
+            submit_more()
     except BaseException:
         # Ctrl+C / SIGTERM / any hard error: never wait for the queue.
         stopped = True
@@ -10386,9 +10407,10 @@ def scan_servers_gui(servers, on_start=None, on_result=None, on_progress=None, l
         if user_log:
             USER_LOG_MANAGER.flush()
         if stopped:
-            for f in futures:
+            for f in pending:
                 try: f.cancel()
                 except Exception: pass
+            target_of.clear()
             executor.shutdown(wait=False, cancel_futures=True)
         else:
             executor.shutdown(wait=True)

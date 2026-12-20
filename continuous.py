@@ -24,8 +24,11 @@ Runs two round categories forever:
   (offline included); below 100 due it considers up to 4,096 blocks, and
   with no online exact rescans due the sweep gets the whole round.  This
   keeps block coverage going even when a high-resolution node keeps
-  ``last_seen`` fresh.  ``slash16a``/``slash16b`` normal rounds also mark
-  their covered servers as rescanned.
+  ``last_seen`` fresh.  ``--high-res`` bypasses the age tiers and offline
+  sampling: every known online and offline endpoint is selected and
+  handshaked each round, with no scan-duration cut-off or direct-target
+  cap.  ``slash16a``/``slash16b`` normal rounds also mark their covered
+  servers as rescanned.
 
 After each normal round the strategy is scored like matscan:
 ``(new + 5*new_on_25565 + 0.1*revived) * 3600 / (seconds + 30)`` --
@@ -71,8 +74,6 @@ DEFAULT_SYNC_EVERY = 300        # shared-DB sync cadence
 DEFAULT_WHITELIST_INTERVAL = 0.0  # optional extra gap between whitelist probes
 WHITELIST_IDLE_INTERVAL = 120.0   # poll for new blank rows when none are left
 DEFAULT_RESCAN_EVERY = 2        # normal rounds between rescan rounds
-HIGH_RES_RESCAN_SPACING = 1800  # --high-res: 30 minutes between rescans
-HIGH_RES_PLAYER_SPACING = 300   # --high-res: 5 minutes for servers with players
 RESCAN_BLOCK_PREFIX = 20        # fallback sweep: /20 around known servers
 RESCAN_BLOCK_EVERY = 6 * 3600   # cooldown before a /20 block is eligible
 RESCAN_BLOCK_LIMIT = 512        # blocks considered per normal rescan round
@@ -81,7 +82,7 @@ RESCAN_BLOCK_INLINE_MAX = 5000  # add block work below this many online due
 RESCAN_BLOCK_WIDE_BELOW = 100   # use the wide block limit below this
 RESCAN_BLOCK_CHUNK = 32         # blocks per time-boxed sweep
 RESCAN_PY_MAX = 100             # tiny port groups: ping directly, no masscan
-RESCAN_DIRECT_MAX = 25000       # high-res exact handshakes per round (memory)
+RESCAN_DIRECT_MAX = 25000       # regular exact handshakes per round (memory)
 DEEP_PORT_LO = 1024
 DEEP_PORT_HI = 65535
 REVIVED_AFTER = 7 * 86400       # unseen this long -> a find is a "revival"
@@ -146,28 +147,6 @@ RESCAN_TIERS = (
     {"name": "rescan-old", "every": 365 * 86400, "max_age": 3650 * 86400,
      "limit": 500_000, "sort": "random", "padded": True},
 )
-
-
-# --high-res tightens the player tier from 10 to 5 minutes and the recent
-# tier from 2 hours to 30 minutes.  The older tiers keep their normal
-# cadence so ancient rows don't consume the rescan budget.  High-resolution
-# data is about the known addresses, so padded tiers never expand to /20
-# blocks here: each server is re-pinged on its own IP and port.
-_HIGH_RES_OVERRIDES = {
-    "rescan-players": HIGH_RES_PLAYER_SPACING,
-    "rescan-1d": HIGH_RES_RESCAN_SPACING,
-}
-
-
-def _high_res_tier(tier):
-    out = {**tier, "padded": False}
-    every = _HIGH_RES_OVERRIDES.get(tier["name"])
-    if every is not None:
-        out["every"] = every
-    return out
-
-
-HIGH_RES_RESCAN_TIERS = tuple(_high_res_tier(tier) for tier in RESCAN_TIERS)
 
 
 # --- helpers --------------------------------------------------------------
@@ -2317,10 +2296,11 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                   else f" ports={scanner._format_port_spec(base_ports)}")
     rescan_note = (f"every {rescan_every} round(s)" if do_rescan else "off")
     if high_res and do_rescan:
-        rescan_note += (f" high-res ({HIGH_RES_PLAYER_SPACING // 60}m player /"
-                        f" {HIGH_RES_RESCAN_SPACING // 60}m recent)")
+        rescan_note += " high-res (full DB: all online+offline every round)"
+    duration_note = ("full-pass" if high_res and do_rescan
+                     else f"{scan_duration}s")
     print(f"continuous mode: strategies={','.join(picker.enabled)} "
-          f"rescan={rescan_note} scan_duration={scan_duration}s "
+          f"rescan={rescan_note} scan_duration={duration_note} "
           f"rate={rate}pps wait={wait}s backend={backend}"
           f"{ports_note}{shard_note}")
     print(f"cracked recheck: "
@@ -2571,42 +2551,82 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                 online_due_servers = 0
                 seen_online = set()
                 seen_offline = set()
-                for tier in (HIGH_RES_RESCAN_TIERS if high_res
-                             else RESCAN_TIERS):
-                    try:
-                        due_online, due_offline, due_hosts = rescan_targets_split(
-                            before_rows, tier)
-                    except Exception as exc:
-                        print(f"  {tier['name']} failed: {exc}")
-                        continue
-                    online_due_servers += len(due_hosts)
-                    expected_online.update(
-                        host for host in due_hosts if host)
-                    added_online = 0
-                    for spec, port in due_online:
-                        key = (spec, port)
-                        if key in seen_online:
-                            continue
-                        seen_online.add(key)
-                        online_targets.append(key)
-                        added_online += 1
-                    added_offline = 0
-                    for spec, port in due_offline:
-                        key = (spec, port)
-                        if key in seen_offline or key in seen_online:
-                            continue
-                        seen_offline.add(key)
+                high_res_targets = None
+                if high_res:
+                    # High-res is a full-DB rescan mode: every known online
+                    # and offline endpoint is due every round.  Order oldest
+                    # sightings first so progress cycles through the whole DB.
+                    ordered = []
+                    for row in before_rows:
                         try:
-                            last = float(before.get(f"{spec}:{port}") or 0)
+                            ip_port = str(row.get("ip_port") or "").strip()
+                            if not ip_port:
+                                continue
+                            spec = _host_of(ip_port)
+                            port = _port_of(ip_port)
+                            if not spec:
+                                continue
+                            last = float(row.get("last_seen") or 0)
+                            is_online = int(row.get("online", 1) or 0) != 0
                         except Exception:
-                            last = 0.0
-                        offline_targets.append((key, last))
-                        added_offline += 1
-                    if added_online or added_offline:
-                        note = ""
-                        if added_offline:
-                            note = f", {added_offline} offline candidate(s)"
-                        print(f"  {tier['name']}: {added_online} due{note}")
+                            continue
+                        ordered.append(((spec, port), last, is_online))
+                    ordered.sort(key=lambda item: item[1])
+                    high_res_targets = []
+                    for key, last, is_online in ordered:
+                        if is_online:
+                            if key in seen_online:
+                                continue
+                            seen_online.add(key)
+                            online_targets.append(key)
+                            high_res_targets.append(key)
+                        else:
+                            if key in seen_offline or key in seen_online:
+                                continue
+                            seen_offline.add(key)
+                            offline_targets.append((key, last))
+                            high_res_targets.append(key)
+                    online_due_servers = len(online_targets)
+                    expected_online.update(
+                        row.get("ip_port") for row in before_rows
+                        if row.get("ip_port")
+                        and int(row.get("online", 1) or 0) != 0)
+                else:
+                    for tier in RESCAN_TIERS:
+                        try:
+                            due_online, due_offline, due_hosts = rescan_targets_split(
+                                before_rows, tier)
+                        except Exception as exc:
+                            print(f"  {tier['name']} failed: {exc}")
+                            continue
+                        online_due_servers += len(due_hosts)
+                        expected_online.update(
+                            host for host in due_hosts if host)
+                        added_online = 0
+                        for spec, port in due_online:
+                            key = (spec, port)
+                            if key in seen_online:
+                                continue
+                            seen_online.add(key)
+                            online_targets.append(key)
+                            added_online += 1
+                        added_offline = 0
+                        for spec, port in due_offline:
+                            key = (spec, port)
+                            if key in seen_offline or key in seen_online:
+                                continue
+                            seen_offline.add(key)
+                            try:
+                                last = float(before.get(f"{spec}:{port}") or 0)
+                            except Exception:
+                                last = 0.0
+                            offline_targets.append((key, last))
+                            added_offline += 1
+                        if added_online or added_offline:
+                            note = ""
+                            if added_offline:
+                                note = f", {added_offline} offline candidate(s)"
+                            print(f"  {tier['name']}: {added_online} due{note}")
                 want_blocks, block_limit = block_rescan_plan(
                     online_due_servers, forced=force_block_rescan)
                 block_ranges = []
@@ -2634,10 +2654,22 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                 # Offline recovery shares the normal rescan: the sample is
                 # appended to the online target list, so their handshake
                 # timeouts overlap instead of running as a second phase.
-                rescan_deadline = time.monotonic() + max(30, scan_duration)
+                # High-res has no time box or sample cap: one round covers
+                # every selected endpoint, like its selection promises.
+                rescan_deadline = (float("inf") if high_res
+                                   else time.monotonic() + max(30, scan_duration))
                 offline_sample = []
                 very_fresh_quota = fresh_quota = recent_quota = older_quota = 0
-                if offline_targets:
+                if high_res:
+                    offline_sample = [key for key, _last in offline_targets]
+                    offline_sample_ips = {f"{spec}:{port}"
+                                          for spec, port in offline_sample}
+                    targets = high_res_targets or []
+                    if offline_targets:
+                        print(f"  offline recovery: included all "
+                              f"{len(offline_targets)} offline target(s) "
+                              f"in this rescan", flush=True)
+                elif offline_targets:
                     cap = (OFFLINE_RESCAN_MAX if online_targets
                            else OFFLINE_RESCAN_MAX_IDLE)
                     (offline_sample, very_fresh_quota, fresh_quota,
@@ -2654,7 +2686,9 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                               f"{recent_quota} 1-3d, "
                               f"{older_quota} >3d) into this rescan",
                               flush=True)
-                targets = online_targets + offline_sample
+                    targets = online_targets + offline_sample
+                else:
+                    targets = online_targets
                 if targets and want_blocks and block_ranges:
                     block_deadline = min(
                         rescan_deadline,
@@ -2684,23 +2718,27 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     # Split first: exact-target groups can then run while
                     # masscan sweeps the range groups instead of waiting for
                     # every sweep and its timeouts to finish.
-                    for port, specs in sorted(
-                            by_port.items(), key=lambda kv: -len(kv[1])):
-                        direct = (high_res
-                                  or (len(specs) <= RESCAN_PY_MAX
+                    if high_res:
+                        direct_targets = [f"{spec}:{port}"
+                                          for spec, port in targets]
+                        direct_groups = len(by_port)
+                    else:
+                        for port, specs in sorted(
+                                by_port.items(), key=lambda kv: -len(kv[1])):
+                            direct = (len(specs) <= RESCAN_PY_MAX
                                       and _estimate_probes(specs, [port])
-                                      <= RESCAN_PY_MAX))
-                        if direct:
-                            room = RESCAN_DIRECT_MAX - len(direct_targets)
-                            if room <= 0:
-                                break
-                            for spec in specs[:room]:
-                                direct_targets.append(f"{spec}:{port}")
-                            direct_groups += 1
-                            if len(specs) > room:
-                                break
-                        else:
-                            sweep_groups.append((port, specs))
+                                      <= RESCAN_PY_MAX)
+                            if direct:
+                                room = RESCAN_DIRECT_MAX - len(direct_targets)
+                                if room <= 0:
+                                    break
+                                for spec in specs[:room]:
+                                    direct_targets.append(f"{spec}:{port}")
+                                direct_groups += 1
+                                if len(specs) > room:
+                                    break
+                            else:
+                                sweep_groups.append((port, specs))
 
                     direct_thread = None
                     direct_results = []
