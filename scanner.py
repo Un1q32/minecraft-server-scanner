@@ -1370,6 +1370,54 @@ def mark_rescanned_ranges(cidrs, timestamp=None):
     return len(updated)
 
 
+def mark_rescanned_attempts(attempts):
+    """Record exact rescan attempts as (ip_port, attempted_at) pairs.
+
+    Used by high-res mode so a failed handshake still counts as an attempt
+    and a long full-DB pass keeps each server's actual attempt timestamp.
+    """
+    _ensure_server_db()
+    rows = []
+    seen = set()
+    for item in attempts or []:
+        try:
+            ip, stamp = item
+        except Exception:
+            continue
+        ip = str(ip or "").strip()
+        if not ip or ip in seen:
+            continue
+        seen.add(ip)
+        try:
+            rows.append((ip, int(float(stamp))))
+        except Exception:
+            continue
+    if not rows:
+        return 0
+    with _SERVER_DB_LOCK:
+        con = _server_db_connect()
+        try:
+            con.execute(SERVER_RESCAN_SCHEMA)
+            for start in range(0, len(rows), 1000):
+                con.executemany(
+                    "INSERT INTO server_rescan (ip_port, last_rescanned)"
+                    " VALUES (?, ?)"
+                    " ON CONFLICT(ip_port) DO UPDATE SET"
+                    " last_rescanned=excluded.last_rescanned",
+                    rows[start:start + 1000])
+            con.commit()
+        finally:
+            con.close()
+    return len(rows)
+
+
+def mark_rescanned_targets(ip_ports, timestamp=None):
+    """Record exact rescan attempts for known endpoints at one timestamp."""
+    stamp = int(time.time() if timestamp is None else timestamp)
+    return mark_rescanned_attempts(
+        (ip, stamp) for ip in (ip_ports or []))
+
+
 def delete_servers_from_db(ip_ports):
     _ensure_server_db()
     if not ip_ports:

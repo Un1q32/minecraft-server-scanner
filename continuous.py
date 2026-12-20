@@ -24,11 +24,13 @@ Runs two round categories forever:
   (offline included); below 100 due it considers up to 4,096 blocks, and
   with no online exact rescans due the sweep gets the whole round.  This
   keeps block coverage going even when a high-resolution node keeps
-  ``last_seen`` fresh.  ``--high-res`` bypasses the age tiers and offline
-  sampling: every known online and offline endpoint is selected and
-  handshaked each round, with no scan-duration cut-off or direct-target
-  cap.  ``slash16a``/``slash16b`` normal rounds also mark their covered
-  servers as rescanned.
+  ``last_seen`` fresh.  ``--high-res`` uses this node's own rescan attempt
+  timestamps instead of the age tiers and offline sample: all due online and
+  offline endpoints are selected and handshaked each round with no
+  scan-duration cut-off or direct-target cap, on a 5-minute cadence for
+  servers with players and a 30-minute cadence for empty/offline servers.
+  ``slash16a``/``slash16b`` normal rounds also mark their covered servers as
+  rescanned.
 
 After each normal round the strategy is scored like matscan:
 ``(new + 5*new_on_25565 + 0.1*revived) * 3600 / (seconds + 30)`` --
@@ -74,6 +76,8 @@ DEFAULT_SYNC_EVERY = 300        # shared-DB sync cadence
 DEFAULT_WHITELIST_INTERVAL = 0.0  # optional extra gap between whitelist probes
 WHITELIST_IDLE_INTERVAL = 120.0   # poll for new blank rows when none are left
 DEFAULT_RESCAN_EVERY = 2        # normal rounds between rescan rounds
+HIGH_RES_PLAYER_SPACING = 300   # high-res: servers with players every 5 minutes
+HIGH_RES_EMPTY_SPACING = 1800   # high-res: empty/offline servers every 30 minutes
 RESCAN_BLOCK_PREFIX = 20        # fallback sweep: /20 around known servers
 RESCAN_BLOCK_EVERY = 6 * 3600   # cooldown before a /20 block is eligible
 RESCAN_BLOCK_LIMIT = 512        # blocks considered per normal rescan round
@@ -2296,7 +2300,8 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                   else f" ports={scanner._format_port_spec(base_ports)}")
     rescan_note = (f"every {rescan_every} round(s)" if do_rescan else "off")
     if high_res and do_rescan:
-        rescan_note += " high-res (full DB: all online+offline every round)"
+        rescan_note += (" high-res (full DB: 5m players / 30m empty, "
+                        "all due online+offline)")
     duration_note = ("full-pass" if high_res and do_rescan
                      else f"{scan_duration}s")
     print(f"continuous mode: strategies={','.join(picker.enabled)} "
@@ -2553,9 +2558,13 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                 seen_offline = set()
                 high_res_targets = None
                 if high_res:
-                    # High-res is a full-DB rescan mode: every known online
-                    # and offline endpoint is due every round.  Order oldest
-                    # sightings first so progress cycles through the whole DB.
+                    # High-res cycles the whole DB, but keeps a per-server
+                    # cadence: servers with players every 5 minutes, empty
+                    # and offline servers every 30 minutes.  Use this
+                    # scanner's own last attempt (server_rescan), not synced
+                    # last_seen values, so an external scan/sync cannot make
+                    # a server look fresh when this node has not tried it.
+                    now = _now()
                     ordered = []
                     for row in before_rows:
                         try:
@@ -2566,14 +2575,21 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                             port = _port_of(ip_port)
                             if not spec:
                                 continue
-                            last = float(row.get("last_seen") or 0)
+                            last_attempt = float(row.get("last_rescanned") or 0)
                             is_online = int(row.get("online", 1) or 0) != 0
+                            players = int(row.get("players_online") or 0)
+                            if is_online and players > 0:
+                                spacing = HIGH_RES_PLAYER_SPACING
+                            else:
+                                spacing = HIGH_RES_EMPTY_SPACING
+                            if last_attempt and now - last_attempt <= spacing:
+                                continue
                         except Exception:
                             continue
-                        ordered.append(((spec, port), last, is_online))
+                        ordered.append(((spec, port), last_attempt, is_online))
                     ordered.sort(key=lambda item: item[1])
                     high_res_targets = []
-                    for key, last, is_online in ordered:
+                    for key, last_attempt, is_online in ordered:
                         if is_online:
                             if key in seen_online:
                                 continue
@@ -2584,7 +2600,7 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                             if key in seen_offline or key in seen_online:
                                 continue
                             seen_offline.add(key)
-                            offline_targets.append((key, last))
+                            offline_targets.append((key, last_attempt))
                             high_res_targets.append(key)
                     online_due_servers = len(online_targets)
                     expected_online.update(
@@ -2745,6 +2761,12 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                     direct_error = []
                     direct_stop = threading.Event()
                     direct_started = False
+                    high_res_attempted = []
+                    high_res_attempted_lock = threading.Lock()
+
+                    def note_high_res_attempt(ip):
+                        with high_res_attempted_lock:
+                            high_res_attempted.append((ip, time.time()))
                     # Masscan handshakes already use STATUS_WORKERS.  Keep
                     # the overlapping exact-target batch smaller so a slow
                     # node does not get two full handshake pools at once.
@@ -2766,6 +2788,8 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                         try:
                             batch, _ = scanner.scan_servers_gui(
                                 direct_targets,
+                                on_start=(note_high_res_attempt
+                                          if high_res else None),
                                 on_result=(lambda r, _line:
                                            on_hit(r) if r else None),
                                 stop_event=_DirectDeadline(),
@@ -2828,6 +2852,14 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                         if direct_error:
                             status.note(
                                 f"  exact-target batch failed: {direct_error[0]}")
+                        if high_res and high_res_attempted:
+                            try:
+                                scanner.mark_rescanned_attempts(
+                                    high_res_attempted)
+                            except Exception as exc:
+                                status.note(
+                                    f"  could not record high-res rescan "
+                                    f"attempts: {exc}")
                         skipped_ports = len(by_port) - processed_ports
                         if skipped_ports > 0 and not stop_event.is_set():
                             status.note(
