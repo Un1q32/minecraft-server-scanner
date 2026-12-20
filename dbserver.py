@@ -202,6 +202,7 @@ NOTES_SCHEMA = (
 _db_lock = threading.Lock()
 DB_LOCK_WAIT = 60.0
 HANDLER_SOCKET_TIMEOUT = 300
+TLS_HANDSHAKE_TIMEOUT = 15.0
 _nonce_lock = threading.Lock()
 _seen_nonces = {}  # nonce -> expiry timestamp
 _fail_lock = threading.Lock()
@@ -2159,6 +2160,38 @@ class NetDBHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     request_queue_size = 128
+    ssl_context = None
+
+    def finish_request(self, request, client_address):
+        context = self.ssl_context
+        if context is None:
+            super().finish_request(request, client_address)
+            return
+        # Never TLS-handshake on the accept loop: one connection that opens
+        # TCP and stalls before sending ClientHello would otherwise block
+        # every later scanner until the service is restarted.  Handshake in
+        # the per-connection thread with a short timeout instead.
+        tls_request = None
+        try:
+            request.settimeout(TLS_HANDSHAKE_TIMEOUT)
+            tls_request = context.wrap_socket(
+                request, server_side=True,
+                do_handshake_on_connect=False)
+            tls_request.settimeout(TLS_HANDSHAKE_TIMEOUT)
+            tls_request.do_handshake()
+        except Exception:
+            try:
+                (tls_request if tls_request is not None else request).close()
+            except OSError:
+                pass
+            return
+        try:
+            self.RequestHandlerClass(tls_request, client_address, self)
+        finally:
+            try:
+                tls_request.close()
+            except OSError:
+                pass
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -3171,7 +3204,7 @@ def main(argv=None):
             print(f"ERROR: could not load TLS cert/key ({tls_cert}, {tls_key}): {exc}",
                   file=sys.stderr)
             sys.exit(2)
-        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        server.ssl_context = ctx
         scheme = "https"
         print(f"TLS enabled ({tls_cert}, {tls_key}) -- clients must use https:// URLs.")
     print(f"Serving netdb on {scheme}://{args.host}:{args.port} "
