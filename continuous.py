@@ -2575,6 +2575,7 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                             if not spec:
                                 continue
                             last_attempt = float(row.get("last_rescanned") or 0)
+                            last_seen = float(row.get("last_seen") or 0)
                             is_online = int(row.get("online", 1) or 0) != 0
                             players = int(row.get("players_online") or 0)
                             if is_online and players > 0:
@@ -2585,9 +2586,10 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                                 continue
                         except Exception:
                             continue
-                        ordered.append(((spec, port), last_attempt, is_online))
+                        ordered.append(((spec, port), last_attempt,
+                                        last_seen, is_online))
                     ordered.sort(key=lambda item: item[1])
-                    for key, last_attempt, is_online in ordered:
+                    for key, last_attempt, last_seen, is_online in ordered:
                         if is_online:
                             if key in seen_online:
                                 continue
@@ -2597,7 +2599,9 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                             if key in seen_offline or key in seen_online:
                                 continue
                             seen_offline.add(key)
-                            offline_targets.append((key, last_attempt))
+                            # The offline sampler buckets by sighting age,
+                            # not by this node's last attempt timestamp.
+                            offline_targets.append((key, last_seen))
                     online_due_servers = len(online_targets)
                     expected_online.update(
                         row.get("ip_port") for row in before_rows
