@@ -429,8 +429,9 @@ servers that currently have players online, then last pinged 2h-1d, 1-7d,
 rescan mode with its own cadence: servers with players are due every 5
 minutes and empty/offline servers every 30 minutes, measured from this
 node's last rescan attempt (`server_rescan`), not synced `last_seen`
-values. All due online and offline endpoints are selected and handshaked
-directly each round, ignoring age tiers, offline sample caps, the
+values. All due online endpoints are handshaked directly each round,
+alongside a bounded offline-recovery sample of up to 10,000 candidates
+(never the entire offline set in one round). It ignores age tiers, the
 per-round direct-target cap, and the scan-duration time box. High-res exact
 rescans use direct status handshakes (the Python backend) instead of
 masscan, so a missed SYN cannot be mistaken for an offline server; masscan
@@ -534,13 +535,13 @@ The batch is 100 servers per round and can be tuned with
 `--no-cracked-recheck`. `--high-res`
 (`--hi-res`) is the full-DB rescan-focused local variant: it implies
 `--local-continuous`, uses `--rescan-every 1`, and selects every due online
-and offline endpoint each round on a 5-minute cadence for servers with
-players and a 30-minute cadence for empty/offline servers. Attempts are
-recorded in `server_rescan`, including failed/offline probes, so an empty
-server is not retried sooner than 30 minutes; synced `last_seen` values do
-not suppress this node's own rescan. It re-pings only the exact known IPs
-with direct status handshakes, includes all offline targets rather than a
-bounded sample, and runs the whole selection without the normal per-round
+endpoint each round on a 5-minute cadence for servers with players and a
+30-minute cadence for empty servers, plus up to 10,000 offline-recovery
+candidates stratified by sighting age. Attempts are recorded in
+`server_rescan`, including failed/offline probes, so an empty server is not
+retried sooner than 30 minutes; synced `last_seen` values do not suppress
+this node's own rescan. It re-pings only the exact known IPs with direct
+status handshakes and runs the selected batch without the normal per-round
 time box or direct-target cap.
 `--force-block-rescan` forces up to 4,096 `/20` blocks every rescan round,
 even when 5,000 or more exact rescans are due; blocks still use the

@@ -25,8 +25,8 @@ Runs two round categories forever:
   with no online exact rescans due the sweep gets the whole round.  This
   keeps block coverage going even when a high-resolution node keeps
   ``last_seen`` fresh.  ``--high-res`` uses this node's own rescan attempt
-  timestamps instead of the age tiers and offline sample: all due online and
-  offline endpoints are selected and handshaked each round with no
+  timestamps instead of the age tiers: all due online endpoints plus a
+  bounded offline-recovery sample (10,000 per round) are handshaked with no
   scan-duration cut-off or direct-target cap, on a 5-minute cadence for
   servers with players and a 30-minute cadence for empty/offline servers.
   ``slash16a``/``slash16b`` normal rounds also mark their covered servers as
@@ -2301,7 +2301,7 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
     rescan_note = (f"every {rescan_every} round(s)" if do_rescan else "off")
     if high_res and do_rescan:
         rescan_note += (" high-res (full DB: 5m players / 30m empty, "
-                        "all due online+offline)")
+                        "all due online + 10k offline/round)")
     duration_note = ("full-pass" if high_res and do_rescan
                      else f"{scan_duration}s")
     print(f"continuous mode: strategies={','.join(picker.enabled)} "
@@ -2556,7 +2556,6 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                 online_due_servers = 0
                 seen_online = set()
                 seen_offline = set()
-                high_res_targets = None
                 if high_res:
                     # High-res cycles the whole DB, but keeps a per-server
                     # cadence: servers with players every 5 minutes, empty
@@ -2588,20 +2587,17 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                             continue
                         ordered.append(((spec, port), last_attempt, is_online))
                     ordered.sort(key=lambda item: item[1])
-                    high_res_targets = []
                     for key, last_attempt, is_online in ordered:
                         if is_online:
                             if key in seen_online:
                                 continue
                             seen_online.add(key)
                             online_targets.append(key)
-                            high_res_targets.append(key)
                         else:
                             if key in seen_offline or key in seen_online:
                                 continue
                             seen_offline.add(key)
                             offline_targets.append((key, last_attempt))
-                            high_res_targets.append(key)
                     online_due_servers = len(online_targets)
                     expected_online.update(
                         row.get("ip_port") for row in before_rows
@@ -2670,24 +2666,20 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                 # Offline recovery shares the normal rescan: the sample is
                 # appended to the online target list, so their handshake
                 # timeouts overlap instead of running as a second phase.
-                # High-res has no time box or sample cap: one round covers
-                # every selected endpoint, like its selection promises.
+                # High-res runs all due online rescans plus the same
+                # bounded offline-recovery sample; offline targets are never
+                # all flooded into one round.  High-res has no scan-duration
+                # cut-off or direct-target cap for its selected batch.
                 rescan_deadline = (float("inf") if high_res
                                    else time.monotonic() + max(30, scan_duration))
                 offline_sample = []
                 very_fresh_quota = fresh_quota = recent_quota = older_quota = 0
-                if high_res:
-                    offline_sample = [key for key, _last in offline_targets]
-                    offline_sample_ips = {f"{spec}:{port}"
-                                          for spec, port in offline_sample}
-                    targets = high_res_targets or []
-                    if offline_targets:
-                        print(f"  offline recovery: included all "
-                              f"{len(offline_targets)} offline target(s) "
-                              f"in this rescan", flush=True)
-                elif offline_targets:
-                    cap = (OFFLINE_RESCAN_MAX if online_targets
-                           else OFFLINE_RESCAN_MAX_IDLE)
+                if offline_targets:
+                    if high_res:
+                        cap = OFFLINE_RESCAN_MAX
+                    else:
+                        cap = (OFFLINE_RESCAN_MAX if online_targets
+                               else OFFLINE_RESCAN_MAX_IDLE)
                     (offline_sample, very_fresh_quota, fresh_quota,
                      recent_quota,
                      older_quota) = _sample_offline(offline_targets, cap)
@@ -2702,9 +2694,7 @@ def run_continuous(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                               f"{recent_quota} 1-3d, "
                               f"{older_quota} >3d) into this rescan",
                               flush=True)
-                    targets = online_targets + offline_sample
-                else:
-                    targets = online_targets
+                targets = online_targets + offline_sample
                 if targets and want_blocks and block_ranges:
                     block_deadline = min(
                         rescan_deadline,

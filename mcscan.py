@@ -45,7 +45,8 @@ separated -- e.g. "1.0.0.0/8, AS13335, mc.example.com".
   mcscan.py --whitelist-loop        slow forever whitelist filler for online
                                     DB servers with no whitelist verdict
   mcscan.py --high-res              full-DB rescan-focused continuous mode:
-                                    5m players / 30m empty, all due each round
+                                    5m players / 30m empty; all due online +
+                                    up to 10k offline candidates each round
   mcscan.py --revive-offline        continuously rescan known offline servers
                                     to bring them back online
 
@@ -1323,10 +1324,10 @@ def main(argv=None):
     parser.add_argument(
         "--high-res", "--hi-res", dest="high_res", action="store_true",
         help="run the local continuous loop in full-DB rescan-focused "
-             "mode: all due online and offline servers are directly "
-             "handshaked each round (5m cadence for players, 30m for "
-             "empty/offline; no offline sample cap, direct-target cap, or "
-             "scan-duration cut-off)")
+             "mode: all due online servers plus a 10k offline-recovery sample "
+             "are directly handshaked each round (5m cadence for players, "
+             "30m for empty/offline; no direct-target cap or scan-duration "
+             "cut-off)")
     parser.add_argument(
         "--revive-offline", action="store_true",
         help="continuously rescan known offline servers to bring them back "
