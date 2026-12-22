@@ -25,7 +25,9 @@ separated -- e.g. "1.0.0.0/8, AS13335, mc.example.com".
                                     defaults to players_ever from the local DB.
                                     Stops after the first OP unless
                                     --op-finder-continue is given; commands for
-                                    the first OP use --op-finder-command
+                                    the first OP use --op-finder-command.
+                                    Stops early if an auth plugin blocks /list
+                                    on the first joined account
   mcscan.py --seen-coords IP:PORT [NAMES]
                                     log in as each seen name and print its
                                     initial coordinates as JSON lines; NAMES
@@ -1279,7 +1281,9 @@ def main(argv=None):
         help="log in to a cracked server as each name and report which have "
              "gamemode-switcher permission; NAMES is optional and "
              "comma-separated (defaults to players_ever in the local DB); "
-             "prints JSON lines and stops after the first OP by default")
+             "prints JSON lines and stops after the first OP by default, and "
+             "stops immediately if an auth plugin blocks /list after the "
+             "first join")
     parser.add_argument(
         "--op-finder-continue", action="store_true",
         help="with --op-finder: keep checking every name after finding an OP")
