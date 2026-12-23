@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "35";
+const ASSET_VERSION = "36";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -1986,16 +1986,18 @@ function loadOnline(prefix = "") {
 // ------------------------------------------------------------- version pie
 
 const VERSION_MAX_SLICES = 15;
-// Same muted pastel palette the version pie used before colors became
-// label-stable, with a few extras for deterministic collision probing.
+// Muted, medium-dark categorical palette: keeps the old pie's hue
+// identities but with enough contrast on light and dark backgrounds and
+// without the washed-out brightness. Extras cover collision probing.
 const VERSION_COLORS = [
-  ...CHART_COLORS,
-  "#c27ba0", "#9fc5e8", "#b45f5f", "#6aa84f",
-  "#d6a33a", "#5f9ea0", "#8e7cc3", "#d17b5e",
-  "#7f9c63", "#c98b5e", "#8c6bb1", "#d9a5b3",
-  "#7fb3a6", "#b0a160",
-  "#9bb7d4", "#c2d59b", "#e0c39a", "#d7a9b8",
-  "#a7b8d8", "#8fc2b4", "#c7a8d4", "#d9c27a",
+  "#3673ab", "#568142", "#926c22", "#c94f67",
+  "#7863ad", "#4f7d86", "#aa601d", "#737f2f",
+  "#b14794", "#3777c3", "#a85982", "#3a7dba",
+  "#a75959", "#578144", "#8f6d29", "#4d8183",
+  "#7764ae", "#b45e40", "#617a48", "#a46c43",
+  "#8162a3", "#b05c72", "#497c6f", "#847949",
+  "#4c729a", "#687d3d", "#916c37", "#ac627a",
+  "#536fa4", "#4b8071", "#915fa6", "#8d7732",
 ];
 const VERSION_BASE_COLORS = 24;
 
