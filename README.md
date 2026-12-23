@@ -1070,14 +1070,15 @@ first-seen values); the ever-seen names stay on
 with a different MOTD, its `server_first_seen` value is replaced with the
 return time.
 `mcscan.py --prune-activity` removes the >4-day rows and also thins points
-that are closer than the rescan resolution (5 minutes for sightings with
-players, 30 minutes for empty ones), then vacuums the file. The same prune
+that are closer than 5 minutes (for every server, including empty/offline
+ones, so short empty periods do not lose 5-minute history), then vacuums
+the file. The same prune
 also deletes hosting-provider placeholder rows (for example craftserve's
 "Server not found", "AntyBot! Verify yourself", and "Pay for the server"
 pages, and "Unknown Server / use the server domain" responses), and those
 responses are rejected on ingest so they are not re-added. The shared
 server applies the same policy to uploads: it drops sightings older than
-4 days and rejects new points that would be denser than 5/30 minutes, so
+4 days and rejects new points that would be denser than 5 minutes, so
 old or overly detailed history cannot be reintroduced by client syncs.
 The viewer JSON
 is capped at 5000 sighting points and 20000 player events; storage keeps
@@ -1109,7 +1110,7 @@ upload separate player events have them folded into the roster blob on the
 matching sighting until they are upgraded.
 
 After merging, a client applies the server's maintenance rules locally:
-the same-host port-dedupe, 4-day retention, and 5/30-minute activity
+the same-host port-dedupe, 4-day retention, and 5-minute activity
 thinning, then vacuums when rows were removed. The shared server deletes
 merged duplicate ports and rejects over-dense history, so an upsert-only
 client would otherwise keep dead rows and local high-resolution points

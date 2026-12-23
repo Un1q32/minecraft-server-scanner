@@ -624,8 +624,11 @@ def _insert_history(con, ip_port, seen_at, players_online, max_players,
 # Activity history retention and thinning.  Sighting rows power the
 # charts; players_ever lives in server_state and is never touched here.
 HISTORY_RETENTION_SECONDS = 4 * 86400
-ACTIVITY_PLAYER_GAP_SECONDS = 5 * 60
-ACTIVITY_EMPTY_GAP_SECONDS = 30 * 60
+ACTIVITY_GAP_SECONDS = 5 * 60
+# Backwards-compatible names: all sightings now use the same 5-minute
+# thinning resolution, including empty/offline servers.
+ACTIVITY_PLAYER_GAP_SECONDS = ACTIVITY_GAP_SECONDS
+ACTIVITY_EMPTY_GAP_SECONDS = ACTIVITY_GAP_SECONDS
 
 
 def prune_history(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SECONDS,
@@ -759,17 +762,17 @@ def remove_placeholder_servers(con: sqlite3.Connection) -> int:
 
 
 def prune_activity(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SECONDS,
-                   player_gap_seconds=ACTIVITY_PLAYER_GAP_SECONDS,
-                   empty_gap_seconds=ACTIVITY_EMPTY_GAP_SECONDS,
-                   now=None) -> dict:
-    """Drop old sightings and thin the rest to the rescan resolution.
+                   player_gap_seconds=ACTIVITY_GAP_SECONDS,
+                   empty_gap_seconds=None, now=None) -> dict:
+    """Drop old sightings and thin the rest to the 5-minute resolution.
 
-    A sighting with players online or a sampled player roster is kept at
-    most once per ``player_gap_seconds``; an empty sighting once per
-    ``empty_gap_seconds``.  The first and newest sighting of every server
-    are always kept so first/last-seen and the latest activity survive.
-    ``prune_history`` keeps the newest row even when it is older than the
-    retention window.
+    Every sighting is kept at most once per ``player_gap_seconds`` (5
+    minutes by default), regardless of whether players were online, so a
+    short empty period does not discard a server's 5-minute history.
+    ``empty_gap_seconds`` is accepted for callers using the old signature and
+    ignored.  The first and newest sighting of every server are always kept
+    so first/last-seen and the latest activity survive.  ``prune_history``
+    keeps the newest row even when it is older than the retention window.
     Returns counts for old rows removed and rows thinned.
     """
     now = time.time() if now is None else float(now)
@@ -781,11 +784,8 @@ def prune_activity(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SE
         " server_id INTEGER NOT NULL, seen_at INTEGER NOT NULL,"
         " PRIMARY KEY (server_id, seen_at)) WITHOUT ROWID")
     rows = con.execute(
-        "SELECT server_id, seen_at,"
-        " CASE WHEN COALESCE(players_online, 0) > 0"
-        "           OR (players IS NOT NULL AND length(players) > 0)"
-        "      THEN 1 ELSE 0 END"
-        " FROM server_history ORDER BY server_id ASC, seen_at ASC")
+        "SELECT server_id, seen_at FROM server_history"
+        " ORDER BY server_id ASC, seen_at ASC")
     pending = []
     current_server = None
     last_kept = 0.0
@@ -807,7 +807,8 @@ def prune_activity(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SE
                 ((server_id, seen_at) for server_id, seen_at in batch))
             batch = []
 
-    for server_id, seen_at, has_players in rows:
+    threshold = float(player_gap_seconds)
+    for server_id, seen_at in rows:
         if server_id != current_server:
             # Keep the newest point of the previous server even when it
             # falls inside the spacing window.
@@ -820,8 +821,6 @@ def prune_activity(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SE
             last_was_deleted = False
             continue
         gap = float(seen_at or 0) - last_kept
-        threshold = (player_gap_seconds if has_players
-                     else empty_gap_seconds)
         if gap >= threshold:
             flush_pending()
             last_kept = float(seen_at or 0)

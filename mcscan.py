@@ -1252,8 +1252,8 @@ def main(argv=None):
         "--prune-activity", "--prune-history", dest="prune_activity",
         action="store_true",
         help="delete sightings older than 4 days and thin remaining points "
-             "closer than 5 minutes (with players) or 30 minutes (empty), "
-             "then VACUUM to reclaim space; players_ever is kept")
+             "closer than 5 minutes, then VACUUM to reclaim space; "
+             "players_ever is kept")
     parser.add_argument(
         "--scan", nargs="+", metavar="TARGET", dest="targets",
         help="scan targets (same syntax as the GUI box): IPs, CIDRs, "

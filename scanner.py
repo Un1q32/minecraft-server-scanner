@@ -1576,7 +1576,7 @@ def deduplicate_local_db(vacuum=True, mark_dirty=True, activity=False):
     Returns the db_format stats plus before/after file sizes.  ``mark_dirty``
     makes the merged representative upload on the next sync; downloaded
     snapshots should pass False so they stay clean.  ``activity`` also applies
-    the shared 4-day retention and 5/30-minute thinning so the local history
+    the shared 4-day retention and 5-minute thinning so the local history
     matches what the server actually stores.
     """
     init_server_db()
@@ -3215,7 +3215,7 @@ def dedupe_and_compact(force=False, verbose=False):
     """Apply the shared DB's maintenance rules locally, then reclaim space.
 
     The server merges same-host duplicate ports, retains four days of
-    history, and thins sightings to 5/30 minutes.  A client that only
+    history, and thins sightings to 5 minutes.  A client that only
     upserts keeps deleted ports and local high-resolution points forever,
     which bloats the file, makes rescan tiers treat stale ports as overdue,
     and leaves the local DB larger than the server snapshot.  The pass is

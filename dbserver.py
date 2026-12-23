@@ -3006,11 +3006,7 @@ class Handler(BaseHTTPRequestHandler):
                             " VALUES (?, ?, ?, ?, ?)",
                             (server_id, seen_at, online, maximum, players))
                         if cur.rowcount:
-                            has_players = ((online or 0) > 0
-                                           or bool(players))
-                            gap = (db_format.ACTIVITY_PLAYER_GAP_SECONDS
-                                   if has_players
-                                   else db_format.ACTIVITY_EMPTY_GAP_SECONDS)
+                            gap = db_format.ACTIVITY_GAP_SECONDS
                             near = con.execute(
                                 "SELECT 1 FROM server_history"
                                 " WHERE server_id=? AND seen_at > ?"
