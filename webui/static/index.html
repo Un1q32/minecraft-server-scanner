@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MC Server DB</title>
-  <link rel="stylesheet" href="style.css?v=30">
+  <link rel="stylesheet" href="style.css?v=31">
 </head>
 <body>
   <header class="toolbar">
@@ -80,9 +80,7 @@
     <div class="dailyInner">
       <div class="dailyHead">
         <div id="onlineTitle" class="dailyTitle">SERVERS ONLINE PER HOUR</div>
-        <div class="dailyTools">
-          <button id="onlineResetZoom" type="button" hidden>Show all</button>
-        </div>
+        <button id="onlineResetZoom" class="zoomReset" type="button" hidden>Show all</button>
       </div>
       <div class="dailyCanvasWrap">
         <canvas id="onlineChart" class="dailyChart interactiveChart"
@@ -96,7 +94,10 @@
   <main id="versionsView" class="dailyView" hidden>
     <div class="dailyInner">
       <div class="dailyHead">
-        <div id="versionsTitle" class="dailyTitle">MINECRAFT VERSION DISTRIBUTION</div>
+        <div class="dailyTitleRow">
+          <div id="versionsTitle" class="dailyTitle">MINECRAFT VERSION DISTRIBUTION</div>
+          <button id="versionHistoryReset" class="zoomReset" type="button" hidden>Show all</button>
+        </div>
         <div id="versionsSubTabs" class="viewTabs versionSubTabs" role="tablist" aria-label="Versions view">
           <button id="versionsGraphTab" class="viewTab active" type="button"
                   role="tab" aria-selected="true">Graph</button>
@@ -105,9 +106,6 @@
         </div>
       </div>
       <div id="versionHistoryPanel">
-        <div class="dailyTools versionTools">
-          <button id="versionHistoryReset" type="button" hidden>Show all</button>
-        </div>
         <div class="dailyCanvasWrap">
           <canvas id="versionHistoryChart" class="dailyChart interactiveChart"
                   aria-label="Minecraft version distribution over time"></canvas>
@@ -139,8 +137,8 @@
     </div>
   </main>
 
-  <script src="core.js?v=42"></script>
+  <script src="core.js?v=43"></script>
   <script src="fzstd.js?v=12"></script>
-  <script src="app.js?v=43"></script>
+  <script src="app.js?v=44"></script>
 </body>
 </html>

@@ -501,17 +501,25 @@ body.resizing * {
 }
 
 /* ------------------------------------------------- interactive time graphs */
-.dailyTools {
+.dailyTitleRow {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-bottom: 4px;
+  gap: 8px;
+  min-width: 0;
 }
 
-.dailyTools button {
+.zoomReset {
   flex: 0 0 auto;
   padding: 1px 5px;
   font-size: 10px;
+  white-space: nowrap;
+}
+
+/* Keep the button's space in the header even while hidden so showing it
+   never shifts the chart below. */
+.zoomReset[hidden] {
+  display: inline-block !important;
+  visibility: hidden;
 }
 
 .interactiveChart {
@@ -530,10 +538,6 @@ body.resizing * {
 .versionSubTabs .viewTab {
   padding: 2px 8px;
   font-size: 11px;
-}
-
-.versionTools {
-  margin-bottom: 4px;
 }
 
 .versionLegend {
