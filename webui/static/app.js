@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "38";
+const ASSET_VERSION = "39";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -1986,25 +1986,32 @@ function loadOnline(prefix = "") {
 // ------------------------------------------------------------- version pie
 
 const VERSION_MAX_SLICES = 15;
-// ColorBrewer qualitative Set1 + Dark2 (Cynthia Brewer) form the primary
-// 14-color categorical palette; CartoColor Vivid supplies overflow colors
-// when the pie and history graph label sets together exceed 14 labels.
+// Original pastel palette extended to 48 colors. The slot order is arranged
+// so the real DB's current Version Graph ranking maps to the original palette
+// order (26.3 = light blue, 1.21.1 = green, ...), while each label's color is
+// selected by a fixed hash rather than by its current rank. New versions
+// therefore hash to unused slots and get their own colors.
 const VERSION_PRIMARY_COLORS = [
-  "#e41a1c", "#377eb8", "#4daf4a", "#984ea3",
-  "#ff7f00", "#a65628", "#f781bf", "#1b9e77",
-  "#d95f02", "#7570b3", "#e7298a", "#66a61e",
-  "#e6ab02", "#a6761d",
+  "#e6b85c", "#8e7cc3", "#e07b8f", "#6aa84f",
+  "#d17b5e", "#7f9c63", "#c98b5e", "#f0a35e",
+  "#9fc5e8", "#8c6bb1", "#d9a5b3", "#7fb3a6",
+  "#b0a160", "#8bc6be", "#c2a070", "#93c47d",
+  "#76a5af", "#cc75be", "#b45f5f", "#b2ce92",
+  "#8895bf", "#c36965", "#8dc9a1", "#d98cc4",
+  "#6fa8dc", "#aa70cd", "#c2bb70", "#b4a7d6",
+  "#8bb9c6", "#c27ba0", "#c3d36c", "#cc75a1",
+  "#9ece92", "#8c88bf", "#c38865", "#8dc9b5",
+  "#c970cd", "#adc270", "#8ba6c6", "#cc7584",
+  "#5f9ea0", "#92ce9a", "#d6a33a", "#9f88bf",
+  "#c3a865", "#8fb8e8", "#8dc9c9", "#cd70b1",
 ];
-const VERSION_EXTRA_COLORS = [
-  "#e58606", "#5d69b1", "#52bca3", "#99c94b",
-  "#cc61b0", "#24796c", "#daa51b", "#2f8ac4",
-  "#764e9f", "#ed645a", "#a5aa99",
-];
+const VERSION_EXTRA_COLORS = [];
 const VERSION_COLORS = [
   ...VERSION_PRIMARY_COLORS,
   ...VERSION_EXTRA_COLORS,
 ];
 const VERSION_PRIMARY_COUNT = VERSION_PRIMARY_COLORS.length;
+const VERSION_HASH_SEED = 665538694;
 
 function versionHash(key) {
   let hash = 2166136261;
@@ -2014,7 +2021,7 @@ function versionHash(key) {
   }
   hash = Math.imul(hash ^ (hash >>> 16), 2246822507);
   hash = Math.imul(hash ^ (hash >>> 13), 3266489909);
-  return (hash ^ (hash >>> 16)) >>> 0;
+  return (((hash ^ (hash >>> 16)) ^ VERSION_HASH_SEED) >>> 0);
 }
 
 // Version labels get stable colors from the curated palette.  Collisions in
