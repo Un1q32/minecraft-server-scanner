@@ -1039,10 +1039,9 @@ def init_db(db_path):
             pass
         db_format.ensure_view(con, recreate=added)
         con.commit()
-        # Server DBs live on a fast host; reclaim pages freed by index
-        # maintenance there.  Do not do this in the shared helper: scanner
-        # nodes (Raspberry Pi/SD cards) would stall at sync startup.
-        db_format.vacuum_if_bloated(con)
+        # Do not VACUUM here: on the shared DB this blocks startup for a
+        # long time (the compressed web snapshot is already compacted via
+        # VACUUM INTO, and --dedupe still compacts explicitly).
     finally:
         con.close()
 
@@ -3192,6 +3191,18 @@ class Handler(BaseHTTPRequestHandler):
                               "has_seq": True})
 
 
+def _startup_prune_history(db_path):
+    """Thin activity history in the background after the HTTP server is up."""
+    try:
+        removed = prune_database_history(db_path)
+        if removed:
+            print(f"startup activity thinning: {removed} sighting(s) thinned",
+                  flush=True)
+    except Exception as exc:
+        print(f"startup history thinning failed: {exc}", file=sys.stderr,
+              flush=True)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Shared network DB for the MC scanner")
     ap.add_argument("--host", default="0.0.0.0")
@@ -3288,14 +3299,6 @@ def main(argv=None):
     notes_db = (args.notes_db.strip() or
                 os.path.splitext(os.path.abspath(args.db))[0] + "-notes.sqlite3")
     init_notes_db(notes_db)
-    try:
-        removed = prune_database_history(os.path.abspath(args.db), force=True)
-        if removed:
-            print(f"startup activity thinning: {removed} sighting(s) thinned",
-                  flush=True)
-    except Exception as exc:
-        print(f"startup history prune failed: {exc}", file=sys.stderr,
-              flush=True)
     token, token_source = load_or_create_token(args.token_file, args.token or None)
     if token_source.endswith("(generated)"):
         print(f"Generated new shared token (saved to {args.token_file}, mode 0600):")
@@ -3364,6 +3367,12 @@ def main(argv=None):
               "is never sent in cleartext, but drop cert.pem + privkey.pem in "
               "this directory (or use --tls-cert/--tls-key / a reverse proxy) "
               "if your list is sensitive.")
+    threading.Thread(
+        target=_startup_prune_history,
+        args=(server.db_path,),
+        name="db-startup-prune",
+        daemon=True,
+    ).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
