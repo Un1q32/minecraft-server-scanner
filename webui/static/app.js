@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "36";
+const ASSET_VERSION = "37";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -1986,20 +1986,25 @@ function loadOnline(prefix = "") {
 // ------------------------------------------------------------- version pie
 
 const VERSION_MAX_SLICES = 15;
-// Muted, medium-dark categorical palette: keeps the old pie's hue
-// identities but with enough contrast on light and dark backgrounds and
-// without the washed-out brightness. Extras cover collision probing.
-const VERSION_COLORS = [
-  "#3673ab", "#568142", "#926c22", "#c94f67",
-  "#7863ad", "#4f7d86", "#aa601d", "#737f2f",
-  "#b14794", "#3777c3", "#a85982", "#3a7dba",
-  "#a75959", "#578144", "#8f6d29", "#4d8183",
-  "#7764ae", "#b45e40", "#617a48", "#a46c43",
-  "#8162a3", "#b05c72", "#497c6f", "#847949",
-  "#4c729a", "#687d3d", "#916c37", "#ac627a",
-  "#536fa4", "#4b8071", "#915fa6", "#8d7732",
+// ColorBrewer qualitative Set1 + Dark2 (Cynthia Brewer) form the primary
+// 14-color categorical palette; CartoColor Vivid supplies overflow colors
+// when the pie and history graph label sets together exceed 14 labels.
+const VERSION_PRIMARY_COLORS = [
+  "#e41a1c", "#377eb8", "#4daf4a", "#984ea3",
+  "#ff7f00", "#a65628", "#f781bf", "#1b9e77",
+  "#d95f02", "#7570b3", "#e7298a", "#66a61e",
+  "#e6ab02", "#a6761d",
 ];
-const VERSION_BASE_COLORS = 24;
+const VERSION_EXTRA_COLORS = [
+  "#e58606", "#5d69b1", "#52bca3", "#99c94b",
+  "#cc61b0", "#24796c", "#daa51b", "#2f8ac4",
+  "#764e9f", "#ed645a", "#a5aa99",
+];
+const VERSION_COLORS = [
+  ...VERSION_PRIMARY_COLORS,
+  ...VERSION_EXTRA_COLORS,
+];
+const VERSION_PRIMARY_COUNT = VERSION_PRIMARY_COLORS.length;
 
 function versionHash(key) {
   let hash = 2166136261;
@@ -2030,12 +2035,29 @@ function buildVersionColorMap(labels) {
   const used = new Set();
   const map = new Map();
   for (const label of ordered) {
-    let index = versionHash(label) % VERSION_BASE_COLORS;
-    let step = 0;
-    while (used.has(index) && step < VERSION_COLORS.length) {
-      step += 1;
-      index = (versionHash(label) % VERSION_BASE_COLORS + step) %
-        VERSION_COLORS.length;
+    const hash = versionHash(label);
+    let index = -1;
+    const primaryStart = hash % VERSION_PRIMARY_COUNT;
+    for (let step = 0; step < VERSION_PRIMARY_COUNT; step += 1) {
+      const candidate = (primaryStart + step) % VERSION_PRIMARY_COUNT;
+      if (!used.has(candidate)) {
+        index = candidate;
+        break;
+      }
+    }
+    if (index < 0 && VERSION_EXTRA_COLORS.length) {
+      const extraStart = hash % VERSION_EXTRA_COLORS.length;
+      for (let step = 0; step < VERSION_EXTRA_COLORS.length; step += 1) {
+        const candidate = VERSION_PRIMARY_COUNT +
+          ((extraStart + step) % VERSION_EXTRA_COLORS.length);
+        if (!used.has(candidate)) {
+          index = candidate;
+          break;
+        }
+      }
+    }
+    if (index < 0) {
+      index = primaryStart;
     }
     used.add(index);
     map.set(label, VERSION_COLORS[index]);
@@ -2051,7 +2073,7 @@ function versionColor(label) {
   if (versionColorMap.has(key)) {
     return versionColorMap.get(key);
   }
-  return VERSION_COLORS[versionHash(key) % VERSION_BASE_COLORS];
+  return VERSION_COLORS[versionHash(key) % VERSION_PRIMARY_COUNT];
 }
 
 function cleanVersionLabel(raw) {
