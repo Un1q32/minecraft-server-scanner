@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "34";
+const ASSET_VERSION = "35";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -157,6 +157,7 @@ let versionHistoryData = null;
 let versionHistoryGeom = null;
 let versionHistoryRenderPending = false;
 let versionHistoryRange = { start: 0, end: 0, zoomed: false };
+let versionColorMap = new Map();
 
 // ------------------------------------------------------------------ helpers
 
@@ -1985,36 +1986,70 @@ function loadOnline(prefix = "") {
 // ------------------------------------------------------------- version pie
 
 const VERSION_MAX_SLICES = 15;
-const VERSION_COLOR_CACHE = new Map();
+// Same muted pastel palette the version pie used before colors became
+// label-stable, with a few extras for deterministic collision probing.
+const VERSION_COLORS = [
+  ...CHART_COLORS,
+  "#c27ba0", "#9fc5e8", "#b45f5f", "#6aa84f",
+  "#d6a33a", "#5f9ea0", "#8e7cc3", "#d17b5e",
+  "#7f9c63", "#c98b5e", "#8c6bb1", "#d9a5b3",
+  "#7fb3a6", "#b0a160",
+  "#9bb7d4", "#c2d59b", "#e0c39a", "#d7a9b8",
+  "#a7b8d8", "#8fc2b4", "#c7a8d4", "#d9c27a",
+];
+const VERSION_BASE_COLORS = 24;
 
-// Version colors are tied to the version label, not to its rank, so a
-// version keeps the same color in the pie and history graph even when its
-// rank changes between snapshots.
-function versionColor(label) {
-  if (label === "Other") {
-    return "#9e9e9e";
-  }
-  const key = String(label ?? "");
-  const cached = VERSION_COLOR_CACHE.get(key);
-  if (cached) {
-    return cached;
-  }
+function versionHash(key) {
   let hash = 2166136261;
   for (let i = 0; i < key.length; i += 1) {
     hash ^= key.charCodeAt(i);
     hash = Math.imul(hash, 16777619);
   }
-  // Final avalanche step so similar version strings ("26.3" vs "26.4")
-  // do not land on neighboring hues.
   hash = Math.imul(hash ^ (hash >>> 16), 2246822507);
   hash = Math.imul(hash ^ (hash >>> 13), 3266489909);
-  hash = (hash ^ (hash >>> 16)) >>> 0;
-  const hue = hash % 360;
-  const saturation = 55 + ((hash >>> 9) % 16);
-  const lightness = 56 + ((hash >>> 17) % 12);
-  const color = `hsl(${hue}, ${saturation}%, ${lightness}%)`;
-  VERSION_COLOR_CACHE.set(key, color);
-  return color;
+  return (hash ^ (hash >>> 16)) >>> 0;
+}
+
+// Version labels get stable colors from the curated palette.  Collisions in
+// the current pie/history label set are resolved deterministically in label
+// order so every displayed version keeps a distinct color without making
+// colors depend on rank/count order.
+function buildVersionColorMap(labels) {
+  const unique = new Set();
+  for (const raw of labels) {
+    const label = String(raw ?? "");
+    if (label && label !== "Other") {
+      unique.add(label);
+    }
+  }
+  const ordered = Array.from(unique).sort(
+    (a, b) => (a < b ? -1 : a > b ? 1 : 0),
+  );
+  const used = new Set();
+  const map = new Map();
+  for (const label of ordered) {
+    let index = versionHash(label) % VERSION_BASE_COLORS;
+    let step = 0;
+    while (used.has(index) && step < VERSION_COLORS.length) {
+      step += 1;
+      index = (versionHash(label) % VERSION_BASE_COLORS + step) %
+        VERSION_COLORS.length;
+    }
+    used.add(index);
+    map.set(label, VERSION_COLORS[index]);
+  }
+  return map;
+}
+
+function versionColor(label) {
+  if (label === "Other") {
+    return "#9e9e9e";
+  }
+  const key = String(label ?? "");
+  if (versionColorMap.has(key)) {
+    return versionColorMap.get(key);
+  }
+  return VERSION_COLORS[versionHash(key) % VERSION_BASE_COLORS];
 }
 
 function cleanVersionLabel(raw) {
@@ -2894,6 +2929,20 @@ function loadVersions(prefix = "") {
     historyParsed = null;
   }
   versionHistoryData = buildVersionHistory(historyParsed);
+  const sharedLabels = [];
+  for (const category of (versionData.categories || [])) {
+    sharedLabels.push(category.label);
+  }
+  for (const category of (versionHistoryData.categories || [])) {
+    sharedLabels.push(category.label);
+  }
+  versionColorMap = buildVersionColorMap(sharedLabels);
+  for (const category of (versionData.categories || [])) {
+    category.color = versionColor(category.label);
+  }
+  for (const category of (versionHistoryData.categories || [])) {
+    category.color = versionColor(category.label);
+  }
   resetViewRange(versionHistoryRange, versionHistoryFullRange());
   versionHistoryTip.hidden = true;
   versionHistoryGeom = null;

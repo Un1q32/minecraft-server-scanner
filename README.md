@@ -1005,7 +1005,10 @@ static site that serves the files and database directly:
 
 Adjust the `root` and the two `alias` paths in the example to point at
 `webui/static`, `servers.db`, and `servers.db-wal`. The nginx worker user
-must be able to read those files and traverse every parent directory.
+must be able to read those files and traverse every parent directory. The
+example sends `Cache-Control: no-cache` for the static viewer files so a
+normal reload picks up updated `index.html` asset versions; the database
+locations override it with `no-store`.
 
 Use a dedicated hostname; the page fetches `/core.js`, `/fzstd.js`,
 `/servers.db.zst` (preferred), `/servers.db` and `/servers.db-wal` from

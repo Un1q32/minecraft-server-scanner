@@ -48,6 +48,9 @@ server {
     }
 
     add_header X-Content-Type-Options nosniff always;
+    # Revalidate index.html and other static assets so bumped ?v= asset
+    # query strings take effect on a normal reload.
+    add_header Cache-Control "no-cache" always;
 
     # The live SQLite database. Point the alias at the real path (or a
     # symlink to netdb.sqlite3). Cache-Control prevents the browser reusing
