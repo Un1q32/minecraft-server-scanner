@@ -1074,7 +1074,9 @@ spacing after 3 hours, 30-minute spacing after 2 days, 1-hour spacing after
 4 days, and 3-hour spacing after a week. When measurements in a period are
 collapsed, their `players_online` values are averaged into the retained
 point (including for empty/offline servers, so short empty periods do not
-lose resolution). The prune then vacuums the file. It
+lose resolution). Long all-zero stretches with no player roster (spanning at
+least 6 hours) are condensed to their first and last sightings. The prune
+then vacuums the file. It
 also deletes hosting-provider placeholder rows (for example craftserve's
 "Server not found", "AntyBot! Verify yourself", and "Pay for the server"
 pages, and "Unknown Server / use the server domain" responses), and those

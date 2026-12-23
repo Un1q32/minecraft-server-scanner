@@ -2006,6 +2006,14 @@ def prune_database_history(db_path, force=False):
                 con.commit()
             finally:
                 con.close()
+            if removed:
+                # Reclaim pages freed by large thins in the background thread
+                # (only VACUUMs when the freelist is actually bloated).
+                con = db_connect(db_path)
+                try:
+                    db_format.vacuum_if_bloated(con)
+                finally:
+                    con.close()
         _last_history_prune = time.time()
         return removed
 

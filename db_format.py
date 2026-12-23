@@ -637,6 +637,10 @@ ACTIVITY_THINNING_TIERS = (
     (2 * 86400, 30 * 60),
     (3 * 3600, 15 * 60),
 )
+# Long runs of empty/offline status pings (0 players and no roster) are
+# condensed to their first and last sightings.  Shorter zero stretches keep
+# the normal 5/15/30-minute activity resolution.
+ZERO_RUN_CONDENSE_SECONDS = 6 * 3600
 
 
 def activity_thinning_gap(age_seconds, base_gap_seconds=ACTIVITY_GAP_SECONDS):
@@ -769,9 +773,11 @@ def prune_activity(con: sqlite3.Connection, max_age_seconds=None,
     thinned to 15 minutes after 3 hours, 30 minutes after 2 days, 1 hour
     after 4 days, and 3 hours after a week.  Nothing is deleted by age.
     Measurements collapsed into a retained point are averaged into that
-    point's ``players_online`` value.  The first and newest sighting of each
-    server are kept.  ``max_age_seconds`` and ``empty_gap_seconds`` are
-    accepted for compatibility with older callers and ignored.
+    point's ``players_online`` value.  Long zero-player/no-roster runs
+    (spanning at least ``ZERO_RUN_CONDENSE_SECONDS``) are condensed to their
+    first and last sightings.  The first and newest sighting of each server
+    are kept.  ``max_age_seconds`` and ``empty_gap_seconds`` are accepted for
+    compatibility with older callers and ignored.
     """
     now = time.time() if now is None else float(now)
     removed_old = 0
@@ -875,7 +881,57 @@ def prune_activity(con: sqlite3.Connection, max_age_seconds=None,
         " SELECT 1 FROM history_prune_ids p"
         " WHERE p.server_id=server_history.server_id"
         "   AND p.seen_at=server_history.seen_at)")
+    age_thinned = int(con.execute(
+        "SELECT COUNT(*) FROM temp.history_prune_ids").fetchone()[0] or 0)
+    con.execute("DELETE FROM temp.history_prune_ids")
+
+    # Second pass: collapse long all-zero/no-roster runs to their endpoints.
+    zero_batch = []
+    zero_thinned = 0
+
+    def flush_zero_batch():
+        nonlocal zero_batch, zero_thinned
+        if zero_batch:
+            con.executemany(
+                "INSERT OR IGNORE INTO history_prune_ids(server_id, seen_at)"
+                " VALUES (?, ?)", zero_batch)
+            zero_thinned += len(zero_batch)
+            zero_batch = []
+
+    def flush_zero_run(server_id, run):
+        if (server_id is not None and len(run) >= 3
+                and (run[-1] - run[0]) >= ZERO_RUN_CONDENSE_SECONDS):
+            zero_batch.extend((server_id, seen) for seen in run[1:-1])
+            if len(zero_batch) >= 1000:
+                flush_zero_batch()
+
+    zero_rows = con.execute(
+        "SELECT server_id, seen_at, players_online, players"
+        " FROM server_history ORDER BY server_id ASC, seen_at ASC")
+    zero_server = None
+    zero_run = []
+    for server_id, seen_at, players_online, players in zero_rows:
+        is_zero = ((players_online is None or int(players_online or 0) == 0)
+                   and not players)
+        if server_id != zero_server:
+            flush_zero_run(zero_server, zero_run)
+            zero_server = server_id
+            zero_run = [seen_at] if is_zero else []
+        elif is_zero:
+            zero_run.append(seen_at)
+        else:
+            flush_zero_run(server_id, zero_run)
+            zero_run = []
+    flush_zero_run(zero_server, zero_run)
+    flush_zero_batch()
+    zero_rows.close()
+    con.execute(
+        "DELETE FROM server_history WHERE EXISTS ("
+        " SELECT 1 FROM history_prune_ids p"
+        " WHERE p.server_id=server_history.server_id"
+        "   AND p.seen_at=server_history.seen_at)")
     con.execute("DROP TABLE IF EXISTS temp.history_prune_ids")
+    thinned_total = age_thinned + zero_thinned
     if thinned_total:
         clean_unsynced_history(con)
         clean_history_changes(con)
