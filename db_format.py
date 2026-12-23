@@ -764,8 +764,8 @@ def prune_activity(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SE
                    now=None) -> dict:
     """Drop old sightings and thin the rest to the rescan resolution.
 
-    A sighting with sampled players is kept at most once per
-    ``player_gap_seconds``; an empty sighting once per
+    A sighting with players online or a sampled player roster is kept at
+    most once per ``player_gap_seconds``; an empty sighting once per
     ``empty_gap_seconds``.  The first and newest sighting of every server
     are always kept so first/last-seen and the latest activity survive.
     ``prune_history`` keeps the newest row even when it is older than the
@@ -782,7 +782,8 @@ def prune_activity(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SE
         " PRIMARY KEY (server_id, seen_at)) WITHOUT ROWID")
     rows = con.execute(
         "SELECT server_id, seen_at,"
-        " CASE WHEN players IS NOT NULL AND length(players) > 0"
+        " CASE WHEN COALESCE(players_online, 0) > 0"
+        "           OR (players IS NOT NULL AND length(players) > 0)"
         "      THEN 1 ELSE 0 END"
         " FROM server_history ORDER BY server_id ASC, seen_at ASC")
     pending = []
