@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "40";
+const ASSET_VERSION = "41";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -2714,57 +2714,67 @@ function drawVersionHistoryChart() {
     ? data.samples.slice(Math.max(0, firstVisible - 1),
                          Math.min(data.samples.length, lastVisible + 2))
     : [];
-  const cumulative = drawSamples.map((sample) => {
-    const out = new Array(data.categories.length + 1).fill(0);
+  const percentages = drawSamples.map((sample) => {
     const denominator = Math.max(1, sample.total);
-    for (let i = 0; i < data.categories.length; i += 1) {
-      out[i + 1] = out[i] +
-        ((sample.counts[i] || 0) / denominator) * 100;
-    }
-    out[out.length - 1] = 100;
-    return out;
+    return sample.counts.map(
+      (count) => ((count || 0) / denominator) * 100,
+    );
   });
+  const pointSpacing = drawSamples.length > 1
+    ? pw / (drawSamples.length - 1)
+    : pw;
+  const showMarkers = drawSamples.length <= 140 || pointSpacing >= 6;
 
   if (drawSamples.length) {
     ctx.save();
     ctx.beginPath();
     ctx.rect(left, top, pw, ph);
     ctx.clip();
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
     for (let categoryIndex = 0;
          categoryIndex < data.categories.length;
          categoryIndex += 1) {
       const category = data.categories[categoryIndex];
+      ctx.strokeStyle = category.color;
       ctx.fillStyle = category.color;
+      ctx.lineWidth = 1.5;
       if (drawSamples.length === 1) {
         const x = xAt(drawSamples[0].t);
-        const y0 = yAt(cumulative[0][categoryIndex]);
-        const y1 = yAt(cumulative[0][categoryIndex + 1]);
-        ctx.fillRect(x - 2, Math.min(y0, y1), 4, Math.abs(y1 - y0));
+        const y = yAt(percentages[0][categoryIndex]);
+        ctx.beginPath();
+        ctx.arc(x, y, 2.2, 0, Math.PI * 2);
+        ctx.fill();
         continue;
       }
       ctx.beginPath();
       for (let i = 0; i < drawSamples.length; i += 1) {
         const x = xAt(drawSamples[i].t);
-        const y = yAt(cumulative[i][categoryIndex]);
+        const y = yAt(percentages[i][categoryIndex]);
         if (i === 0) {
           ctx.moveTo(x, y);
         } else {
           ctx.lineTo(x, y);
         }
       }
-      for (let i = drawSamples.length - 1; i >= 0; i -= 1) {
-        ctx.lineTo(xAt(drawSamples[i].t),
-                   yAt(cumulative[i][categoryIndex + 1]));
+      ctx.stroke();
+      if (showMarkers) {
+        for (let i = 0; i < drawSamples.length; i += 1) {
+          const x = xAt(drawSamples[i].t);
+          const y = yAt(percentages[i][categoryIndex]);
+          ctx.beginPath();
+          ctx.arc(x, y, 1.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
-      ctx.closePath();
-      ctx.fill();
     }
     ctx.restore();
   }
 
   const hover = versionHistoryGeom ? versionHistoryGeom.hover : -1;
   if (hover >= 0 && hover < visible.length) {
-    const x = xAt(visible[hover].t);
+    const sample = visible[hover];
+    const x = xAt(sample.t);
     ctx.strokeStyle = text;
     ctx.globalAlpha = 0.35;
     ctx.lineWidth = 1;
@@ -2773,6 +2783,23 @@ function drawVersionHistoryChart() {
     ctx.lineTo(x, top + ph);
     ctx.stroke();
     ctx.globalAlpha = 1;
+    const denominator = Math.max(1, sample.total);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(left, top, pw, ph);
+    ctx.clip();
+    for (let i = 0; i < data.categories.length; i += 1) {
+      const count = sample.counts[i] || 0;
+      if (!count) {
+        continue;
+      }
+      const y = yAt((count / denominator) * 100);
+      ctx.fillStyle = data.categories[i].color;
+      ctx.beginPath();
+      ctx.arc(x, y, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
   }
 
   const tickCount = Math.max(2, Math.min(5, Math.floor(pw / 120) + 1));
