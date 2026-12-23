@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "41";
+const ASSET_VERSION = "42";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -2669,9 +2669,16 @@ function drawVersionHistoryChart() {
   const visible = data.samples.filter(
     (sample) => sample.t >= t0 && sample.t <= t1,
   );
+  let maxShare = 0;
+  for (const sample of data.samples) {
+    const denominator = Math.max(1, sample.total);
+    for (const count of sample.counts) {
+      maxShare = Math.max(maxShare, ((count || 0) / denominator) * 100);
+    }
+  }
   const valueMin = 0;
-  const valueMax = 100;
-  const steps = 4;
+  const { top: valueMax, steps } = niceRange(
+    0, Math.max(5, maxShare), 7);
   const valueSpan = valueMax - valueMin;
   const mid = "rgba(128,128,128,0.4)";
 
