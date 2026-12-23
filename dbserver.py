@@ -2039,10 +2039,147 @@ def dedupe_database(db_path):
 
 
 ONLINE_SAMPLE_INTERVAL = 3600
+# The history graph only draws the top slices plus Other.  Keep a few extra
+# labels in each hourly snapshot so groups that later become top slices keep
+# their history, while bounding rows per hour (and the viewer payload).
+VERSION_HISTORY_MAX_LABELS = 30
+
+
+# Use the same boundary expression as the web viewer's version grouping.
+_VERSION_TOKEN_RE = re.compile(
+    r"(^|[^\d.])((?:1\.\d+(?:\.\d+)?|\d{2}\.\d+(?:\.\d+)?))(?![\d.]|x\b)")
+_VERSION_MARKER_RE = re.compile(
+    r"\b(?:snapshots?|pre[-\s]?releases?|pre[-\s]?\d+|rc[-\s]?\d*)\b",
+    re.IGNORECASE)
+_VERSION_SNAPSHOT_RE = re.compile(r"\b\d{2}w\d{2}[a-z0-9_~]*", re.IGNORECASE)
+
+
+def _clean_version_label(raw):
+    text = "" if raw is None else str(raw)
+    text = re.sub(r"§.", " ", text)
+    text = re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:120]
+
+
+def _normalize_version_number(value):
+    parts = [str(int(part, 10)) for part in str(value).split(".")]
+    while len(parts) > 2 and parts[-1] == "0":
+        parts.pop()
+    return ".".join(parts)
+
+
+def _version_base(raw):
+    text = _clean_version_label(raw)
+    tokens = []
+    for match in _VERSION_TOKEN_RE.finditer(text):
+        tokens.append((match.group(2), match.start(2)))
+    if not tokens:
+        return ""
+    marker = _VERSION_MARKER_RE.search(text)
+    if marker:
+        before = [token for token in tokens if token[1] < marker.start()]
+        chosen = (before[-1] if before else tokens[-1])[0]
+    else:
+        chosen = tokens[-1][0]
+    return _normalize_version_number(chosen)
+
+
+def _version_is_plausible(base, protocol):
+    if not base:
+        return False
+    if protocol >= 393:
+        parts = [int(part) for part in base.split(".")]
+        if parts and parts[0] == 1 and len(parts) > 1 and parts[1] < 13:
+            return False
+    return True
+
+
+def _version_label_counts(rows):
+    """Group raw (version, protocol, count) rows like the web viewer pie."""
+    cleaned = []
+    for raw, protocol, count in rows:
+        try:
+            protocol = int(protocol or 0)
+            count = int(count or 0)
+        except Exception:
+            continue
+        if count <= 0:
+            continue
+        label = _clean_version_label(raw) or "Unknown"
+        base = _version_base(label)
+        if base and not _version_is_plausible(base, protocol):
+            base = ""
+        cleaned.append({
+            "raw": label,
+            "protocol": protocol,
+            "count": count,
+            "base": base,
+            "named_snapshot": (not base
+                               and _VERSION_SNAPSHOT_RE.search(label) is not None),
+        })
+
+    protocol_counts = {}
+    for row in cleaned:
+        base = row["base"]
+        if not base:
+            continue
+        counts = protocol_counts.setdefault(row["protocol"], {})
+        counts[base] = counts.get(base, 0) + row["count"]
+    protocol_label = {}
+    for protocol, counts in protocol_counts.items():
+        best = ""
+        best_count = -1
+        for base, count in counts.items():
+            if count > best_count:
+                best = base
+                best_count = count
+        if best:
+            protocol_label[protocol] = best
+
+    by_label = {}
+    for row in cleaned:
+        if row["base"]:
+            label = row["base"]
+        elif row["named_snapshot"]:
+            label = "Snapshots"
+        elif row["protocol"] > 1:
+            label = protocol_label.get(
+                row["protocol"], f"Protocol {row['protocol']}")
+        else:
+            label = "Unknown"
+        by_label[label] = by_label.get(label, 0) + row["count"]
+    return sorted(by_label.items(), key=lambda item: (-item[1], item[0]))
+
+
+def limit_version_history_counts(counts, limit=VERSION_HISTORY_MAX_LABELS):
+    """Keep the largest labels and aggregate the rest into ``Other``."""
+    limit = max(2, int(limit))
+    if len(counts) <= limit:
+        return counts
+    kept = []
+    other = 0
+    for label, count in counts:
+        if label == "Other" or len(kept) >= limit - 1:
+            other += count
+        else:
+            kept.append((label, count))
+    if other:
+        kept.append(("Other", other))
+    return sorted(kept, key=lambda item: (-item[1], item[0]))
+
+
+def version_history_counts(con):
+    rows = con.execute(
+        "SELECT substr(COALESCE(version, ''), 1, 200),"
+        " COALESCE(CAST(protocol AS INTEGER), 0), COUNT(*)"
+        " FROM server_state WHERE COALESCE(online, 1) != 0"
+        " GROUP BY 1, 2 ORDER BY COUNT(*) DESC").fetchall()
+    return limit_version_history_counts(_version_label_counts(rows))
 
 
 def record_online_sample(db_path, now=None, interval=ONLINE_SAMPLE_INTERVAL):
-    """Store one online/total server count for the current interval bucket."""
+    """Store online/total and version distribution for one interval bucket."""
     stamp = int(time.time() if now is None else now)
     interval = max(1, int(interval))
     bucket = stamp - (stamp % interval)
@@ -2060,6 +2197,15 @@ def record_online_sample(db_path, now=None, interval=ONLINE_SAMPLE_INTERVAL):
                 " ON CONFLICT(sampled_at) DO UPDATE SET"
                 " online=excluded.online, total=excluded.total",
                 (bucket, online, total))
+            versions = version_history_counts(con)
+            con.execute(
+                "DELETE FROM server_version_history WHERE sampled_at=?",
+                (bucket,))
+            if versions:
+                con.executemany(
+                    "INSERT INTO server_version_history"
+                    " (sampled_at, version, servers) VALUES (?, ?, ?)",
+                    [(bucket, label, count) for label, count in versions])
             con.commit()
             return bucket, online, total
         finally:

@@ -1266,6 +1266,149 @@ std::string online_history_text() {
     return out;
 }
 
+// Hourly version distributions recorded by the shared DB server.  Each
+// sample carries counts for the most common historical labels plus Other, so
+// the viewer can draw a stacked history graph without a huge per-label JSON
+// payload.  The most recent 20,000 hourly buckets are returned.
+std::string version_history_text() {
+    constexpr int kTopLabels = 14;          // 14 labels + Other = 15 series
+    constexpr int kSampleLimit = 20000;
+    std::string out = "{\"categories\":[";
+    if (!g_db || !table_exists("server_version_history")) {
+        out += "],\"samples\":[]}";
+        return out;
+    }
+
+    // Find the cutoff timestamp for the latest kSampleLimit buckets so the
+    // main scans can use the (sampled_at, version) primary-key range.
+    sqlite3_int64 cutoff = 0;
+    bool limited = false;
+    {
+        sqlite3_stmt *stmt = nullptr;
+        const char *sql =
+            "SELECT sampled_at FROM server_version_history"
+            " GROUP BY sampled_at ORDER BY sampled_at DESC LIMIT 1 OFFSET ?";
+        if (sqlite3_prepare_v2(g_db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int(stmt, 1, kSampleLimit - 1);
+            if (sqlite3_step(stmt) == SQLITE_ROW) {
+                cutoff = sqlite3_column_int64(stmt, 0);
+                limited = true;
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    std::vector<std::string> labels;
+    {
+        std::string sql = "SELECT version, SUM(servers) AS total"
+                          " FROM server_version_history"
+                          " WHERE version <> 'Other'";
+        if (limited) {
+            sql += " AND sampled_at >= ?";
+        }
+        sql += " GROUP BY version ORDER BY total DESC, version ASC LIMIT ?";
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(g_db, sql.c_str(), -1, &stmt, nullptr) ==
+            SQLITE_OK) {
+            int bind_index = 1;
+            if (limited) {
+                sqlite3_bind_int64(stmt, bind_index++, cutoff);
+            }
+            sqlite3_bind_int(stmt, bind_index, kTopLabels);
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                labels.push_back(text_col(stmt, 0));
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    std::map<std::string, int> label_index;
+    for (size_t i = 0; i < labels.size(); ++i) {
+        label_index[labels[i]] = static_cast<int>(i);
+    }
+
+    std::vector<std::pair<sqlite3_int64, std::vector<sqlite3_int64>>> samples;
+    std::vector<sqlite3_int64> counts(labels.size() + 1, 0);
+    sqlite3_int64 current_t = -1;
+    bool other_seen = false;
+    {
+        std::string sql = "SELECT sampled_at, version, servers"
+                          " FROM server_version_history";
+        if (limited) {
+            sql += " WHERE sampled_at >= ?";
+        }
+        sql += " ORDER BY sampled_at ASC";
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(g_db, sql.c_str(), -1, &stmt, nullptr) ==
+            SQLITE_OK) {
+            if (limited) {
+                sqlite3_bind_int64(stmt, 1, cutoff);
+            }
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                sqlite3_int64 t = sqlite3_column_int64(stmt, 0);
+                if (t != current_t) {
+                    if (current_t != -1) {
+                        samples.emplace_back(current_t, counts);
+                        std::fill(counts.begin(), counts.end(), 0);
+                    }
+                    current_t = t;
+                }
+                auto it = label_index.find(text_col(stmt, 1));
+                if (it != label_index.end()) {
+                    counts[static_cast<size_t>(it->second)] +=
+                        sqlite3_column_int64(stmt, 2);
+                } else {
+                    counts.back() += sqlite3_column_int64(stmt, 2);
+                    other_seen = true;
+                }
+            }
+            if (current_t != -1) {
+                samples.emplace_back(current_t, counts);
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    const size_t columns = labels.size() + (other_seen ? 1 : 0);
+    bool first = true;
+    for (const auto &label : labels) {
+        if (!first) {
+            out += ',';
+        }
+        first = false;
+        out += "\"" + json_escape(label) + "\"";
+    }
+    if (other_seen) {
+        if (!first) {
+            out += ',';
+        }
+        out += "\"Other\"";
+    }
+    out += "],\"samples\":[";
+    first = true;
+    for (const auto &sample : samples) {
+        if (!first) {
+            out += ',';
+        }
+        first = false;
+        sqlite3_int64 total = 0;
+        for (size_t i = 0; i < columns && i < sample.second.size(); ++i) {
+            total += sample.second[i];
+        }
+        out += "{\"t\":" + std::to_string(sample.first) +
+               ",\"counts\":[";
+        for (size_t i = 0; i < columns && i < sample.second.size(); ++i) {
+            if (i) {
+                out += ',';
+            }
+            out += std::to_string(sample.second[i]);
+        }
+        out += "],\"total\":" + std::to_string(total) + "}";
+    }
+    out += "]}";
+    return out;
+}
+
 // Online server counts grouped by raw version string and protocol.  The
 // viewer merges software labels and snapshots into release categories.
 std::string version_stats_text() {
@@ -1560,6 +1703,11 @@ const char *mc_online_history(void) {
 EMSCRIPTEN_KEEPALIVE
 const char *mc_version_stats(void) {
     g_scratch = version_stats_text();
+    return g_scratch.c_str();
+}
+
+const char *mc_version_history(void) {
+    g_scratch = version_history_text();
     return g_scratch.c_str();
 }
 

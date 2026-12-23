@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MC Server DB</title>
-  <link rel="stylesheet" href="style.css?v=20">
+  <link rel="stylesheet" href="style.css?v=22">
 </head>
 <body>
   <header class="toolbar">
@@ -81,9 +81,13 @@
     <div class="dailyInner">
       <div class="dailyHead">
         <div id="onlineTitle" class="dailyTitle">SERVERS ONLINE PER HOUR</div>
+        <div class="dailyTools">
+          <span class="chartHelp">wheel zoom · drag pan · double-click show all</span>
+          <button id="onlineResetZoom" type="button" hidden>Show all</button>
+        </div>
       </div>
       <div class="dailyCanvasWrap">
-        <canvas id="onlineChart" class="dailyChart"
+        <canvas id="onlineChart" class="dailyChart interactiveChart"
                 aria-label="Online servers over time"></canvas>
         <div id="onlineTip" class="dailyTip" hidden></div>
         <div id="onlineEmpty" class="dailyEmpty" hidden></div>
@@ -95,30 +99,51 @@
     <div class="dailyInner">
       <div class="dailyHead">
         <div id="versionsTitle" class="dailyTitle">MINECRAFT VERSION DISTRIBUTION</div>
-      </div>
-      <div class="dailyCanvasWrap">
-        <div class="versionCharts">
-          <canvas id="versionChart" class="dailyChart"
-                  aria-label="Minecraft version distribution"></canvas>
-          <canvas id="versionOtherChart" class="dailyChart" hidden
-                  aria-label="Other Minecraft versions"></canvas>
+        <div id="versionsSubTabs" class="viewTabs versionSubTabs" role="tablist" aria-label="Versions view">
+          <button id="versionsGraphTab" class="viewTab active" type="button"
+                  role="tab" aria-selected="true">Graph</button>
+          <button id="versionsPieTab" class="viewTab" type="button"
+                  role="tab" aria-selected="false">Pie</button>
         </div>
-        <div id="versionTip" class="dailyTip versionTip" hidden></div>
-        <div id="versionEmpty" class="dailyEmpty" hidden></div>
       </div>
-      <div id="versionDetails" class="versionDetails" hidden>
-        <div class="versionDetailsHead">
-          <span id="versionDetailsTitle" class="versionDetailsTitle"></span>
-          <button id="versionDetailsClose" class="versionDetailsClose"
-                  type="button" aria-label="Close subversion list">×</button>
+      <div id="versionHistoryPanel">
+        <div class="dailyTools versionTools">
+          <span class="chartHelp">wheel zoom · drag pan · double-click show all</span>
+          <button id="versionHistoryReset" type="button" hidden>Show all</button>
         </div>
-        <div id="versionDetailsList" class="versionDetailsList"></div>
+        <div class="dailyCanvasWrap">
+          <canvas id="versionHistoryChart" class="dailyChart interactiveChart"
+                  aria-label="Minecraft version distribution over time"></canvas>
+          <div id="versionHistoryTip" class="dailyTip versionTip" hidden></div>
+          <div id="versionHistoryEmpty" class="dailyEmpty" hidden></div>
+        </div>
+        <div id="versionHistoryLegend" class="versionLegend"></div>
+      </div>
+      <div id="versionPiePanel" hidden>
+        <div class="dailyCanvasWrap">
+          <div class="versionCharts">
+            <canvas id="versionChart" class="dailyChart"
+                    aria-label="Minecraft version distribution"></canvas>
+            <canvas id="versionOtherChart" class="dailyChart" hidden
+                    aria-label="Other Minecraft versions"></canvas>
+          </div>
+          <div id="versionTip" class="dailyTip versionTip" hidden></div>
+          <div id="versionEmpty" class="dailyEmpty" hidden></div>
+        </div>
+        <div id="versionDetails" class="versionDetails" hidden>
+          <div class="versionDetailsHead">
+            <span id="versionDetailsTitle" class="versionDetailsTitle"></span>
+            <button id="versionDetailsClose" class="versionDetailsClose"
+                    type="button" aria-label="Close subversion list">×</button>
+          </div>
+          <div id="versionDetailsList" class="versionDetailsList"></div>
+        </div>
       </div>
     </div>
   </main>
 
-  <script src="core.js?v=32"></script>
+  <script src="core.js?v=34"></script>
   <script src="fzstd.js?v=12"></script>
-  <script src="app.js?v=33"></script>
+  <script src="app.js?v=35"></script>
 </body>
 </html>

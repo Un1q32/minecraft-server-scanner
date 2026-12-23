@@ -220,8 +220,11 @@ probe; ordinary re-sights never overwrite it.
 
 The server also records the number of servers currently marked online
 (`online != 0`) and the total server count in `server_online_history` once
-per hour. Change the interval with `--online-sample-every SECS` (0 disables);
-the web viewer's **Online / hour** tab graphs these samples.
+per hour, together with that hour's normalized Minecraft version distribution
+in `server_version_history` (the largest version groups plus `Other`).
+Change the interval with `--online-sample-every SECS` (0 disables); the web
+viewer's **Online / hour** tab graphs the online counts and its **Versions**
+tab graphs the hourly version history.
 
 Incremental history delivery uses a small `history_changes` log. It is kept
 for six hours by default; change that with
@@ -878,17 +881,26 @@ stay accurate even after the four-day activity history is pruned.
 The **Online / hour** tab graphs the shared server's hourly snapshots of
 how many known servers were marked online and the total server count. The
 y-axis starts near the lowest recorded value so small hourly changes stay
-visible. Hover a point for its local time and exact numbers. A local
-scanner database has no samples until it is downloaded from a shared server
-that records them (for example with `mcscan.py --download-db`).
+visible. Hover a point for its local time and exact numbers; use the mouse
+wheel to zoom, drag to pan, and double-click or **Show all** to reset the
+range. A local scanner database has no samples until it is downloaded from a
+shared server that records them (for example with
+`mcscan.py --download-db`).
 
-The **Versions** tab is a pie chart of Minecraft versions among online
-servers. It strips server-software prefixes and snapshot/pre-release
-suffixes so Paper/Spigot/Purpur/Vanilla builds and snapshots of the same
-release share a slice. If a label has no parseable version, the stored
-protocol selects the release; protocols with no known release become
-`Protocol N`, and missing/invalid protocols become `Unknown`. Small groups
-collapse into `Other`. Clicking `Other` opens a second pie to the right
+The **Versions** tab has two sub-tabs. **Graph** shows the shared server's
+hourly version distribution as a stacked area chart (up to the top 14
+version labels plus `Other`) and may be up to an hour stale because the DB
+server records one snapshot per hour; it has the same wheel zoom, drag pan,
+double-click/**Show all** controls as the player-activity charts. **Pie**
+shows the current live distribution among online servers. Both views strip
+server-software prefixes and snapshot/pre-release suffixes so
+Paper/Spigot/Purpur/Vanilla builds and snapshots of the same release share a
+category. If a label has no parseable version, the stored protocol selects
+the release; protocols with no known release become `Protocol N`, and
+missing/invalid protocols become `Unknown`. Small groups collapse into
+`Other`. Version colors are derived from the version label itself, so a
+version keeps the same color across the graph, the live pie, and rank
+changes. Clicking `Other` in the pie opens a second pie to the right
 showing only those remaining version groups, with its own top 14 groups
 plus `Other`. Clicking `Other` in that second pie replaces it with that
 level's remaining groups again; clicking the main pie's `Other` resets the
@@ -1045,7 +1057,10 @@ Both local and shared databases have one history table: `server_history`
 `ip_port` to its id once. `server_first_seen` keeps the real discovery time
 permanently, independent of the 4-day activity window.
 `server_online_history` stores the shared server's hourly online/total server
-counts for the viewer graph. Only the last 4 days are retained, except each
+counts for the viewer graph, and `server_version_history` stores the
+normalized version distribution recorded with each hourly sample (top groups
+plus `Other`) for the version history graph. Only the last 4 days are
+retained, except each
 server's first and newest sighting (for last-seen dates and fallback
 first-seen values); the ever-seen names stay on
 `server_state.players_ever`. If a server was marked offline and comes back

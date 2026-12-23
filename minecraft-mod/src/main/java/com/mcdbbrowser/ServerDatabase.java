@@ -81,6 +81,7 @@ public final class ServerDatabase {
 		new SchemaObject("index", "sqlite_autoindex_server_ids_1", "server_ids", null),
 		new SchemaObject("table", "server_first_seen", "server_first_seen", "CREATE TABLE server_first_seen ( server_id INTEGER PRIMARY KEY, first_seen INTEGER NOT NULL)"),
 		new SchemaObject("table", "server_online_history", "server_online_history", "CREATE TABLE server_online_history ( sampled_at INTEGER PRIMARY KEY, online INTEGER NOT NULL, total INTEGER NOT NULL)"),
+		new SchemaObject("table", "server_version_history", "server_version_history", "CREATE TABLE server_version_history ( sampled_at INTEGER NOT NULL, version TEXT NOT NULL, servers INTEGER NOT NULL, PRIMARY KEY (sampled_at, version)) WITHOUT ROWID"),
 		new SchemaObject("table", "db_meta", "db_meta", "CREATE TABLE db_meta ( key TEXT PRIMARY KEY, value TEXT)"),
 		new SchemaObject("index", "sqlite_autoindex_db_meta_1", "db_meta", null),
 		new SchemaObject("index", "idx_server_state_seq", "server_state", "CREATE INDEX idx_server_state_seq ON server_state(seq ASC)"),

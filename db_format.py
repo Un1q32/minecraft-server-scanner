@@ -27,7 +27,9 @@ the oldest surviving sighting for rows created before the table existed.
 If a server was marked offline and later returns with a different MOTD, its
 stored first-seen date is replaced with that return time.
 ``server_online_history`` stores the shared server's hourly online/total
-server counts for the web viewer graph.
+server counts for the web viewer graph.  ``server_version_history`` stores
+the shared server's hourly online counts grouped by normalized Minecraft
+version label for the web viewer's version history graph.
 
 Format 9 removes the per-row ``synced`` flag from ``server_history``.
 Pending uploads live in the small ``server_history_unsynced`` side table
@@ -60,6 +62,7 @@ SERVER_VIEW = "servers"
 SERVER_IDS_TABLE = "server_ids"
 FIRST_SEEN_TABLE = "server_first_seen"
 ONLINE_HISTORY_TABLE = "server_online_history"
+VERSION_HISTORY_TABLE = "server_version_history"
 HISTORY_UNSYNCED_TABLE = "server_history_unsynced"
 HISTORY_CHANGES_TABLE = "history_changes"
 DB_META_KEY_SEQ = "history_change_seq"
@@ -95,6 +98,18 @@ SERVER_ONLINE_HISTORY_SCHEMA = (
     " online INTEGER NOT NULL,"
     " total INTEGER NOT NULL"
     ")"
+)
+
+# Hourly version distribution: one row per normalized version group per hour.
+# Stored on the shared DB server so the web viewer can graph version shares
+# over time without retaining every raw version string per sample.
+SERVER_VERSION_HISTORY_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS server_version_history ("
+    " sampled_at INTEGER NOT NULL,"
+    " version TEXT NOT NULL,"
+    " servers INTEGER NOT NULL,"
+    " PRIMARY KEY (sampled_at, version)"
+    ") WITHOUT ROWID"
 )
 
 SERVER_VIEW_SQL = (
@@ -179,6 +194,7 @@ def init_history_schema(con: sqlite3.Connection):
     con.execute(SERVER_IDS_SCHEMA)
     con.execute(SERVER_FIRST_SEEN_SCHEMA)
     con.execute(SERVER_ONLINE_HISTORY_SCHEMA)
+    con.execute(SERVER_VERSION_HISTORY_SCHEMA)
     con.execute(HISTORY_UNSYNCED_SCHEMA)
     con.execute("CREATE TABLE IF NOT EXISTS db_meta ("
                 " key TEXT PRIMARY KEY, value TEXT)")

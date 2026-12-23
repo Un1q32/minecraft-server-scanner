@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "32";
+const ASSET_VERSION = "34";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -91,8 +91,18 @@ const onlineChart = document.getElementById("onlineChart");
 const onlineTip = document.getElementById("onlineTip");
 const onlineEmpty = document.getElementById("onlineEmpty");
 const onlineTitle = document.getElementById("onlineTitle");
+const onlineResetZoom = document.getElementById("onlineResetZoom");
 const versionsView = document.getElementById("versionsView");
 const versionsViewTab = document.getElementById("versionsViewTab");
+const versionsGraphTab = document.getElementById("versionsGraphTab");
+const versionsPieTab = document.getElementById("versionsPieTab");
+const versionHistoryPanel = document.getElementById("versionHistoryPanel");
+const versionPiePanel = document.getElementById("versionPiePanel");
+const versionHistoryChart = document.getElementById("versionHistoryChart");
+const versionHistoryTip = document.getElementById("versionHistoryTip");
+const versionHistoryEmpty = document.getElementById("versionHistoryEmpty");
+const versionHistoryReset = document.getElementById("versionHistoryReset");
+const versionHistoryLegend = document.getElementById("versionHistoryLegend");
 const versionChart = document.getElementById("versionChart");
 const versionOtherChart = document.getElementById("versionOtherChart");
 const versionTip = document.getElementById("versionTip");
@@ -136,11 +146,17 @@ let dailyRenderPending = false;
 let onlineData = null;
 let onlineGeom = null;
 let onlineRenderPending = false;
+let onlineRange = { start: 0, end: 0, zoomed: false };
 let versionData = null;
 let versionGeom = null;
 let versionOtherData = null;
 let versionOtherGeom = null;
 let versionRenderPending = false;
+let versionsSubView = "graph";
+let versionHistoryData = null;
+let versionHistoryGeom = null;
+let versionHistoryRenderPending = false;
+let versionHistoryRange = { start: 0, end: 0, zoomed: false };
 
 // ------------------------------------------------------------------ helpers
 
@@ -648,6 +664,118 @@ function panChartPixels(dx, width, left, right) {
   setChartView(view[0] + delta, view[1] + delta);
 }
 
+function pointsTimeRange(points, pad = 1800) {
+  let lo = 0;
+  let hi = 0;
+  for (const point of points || []) {
+    const t = Number(point.t) || 0;
+    if (t <= 0) {
+      continue;
+    }
+    if (!lo || t < lo) {
+      lo = t;
+    }
+    if (t > hi) {
+      hi = t;
+    }
+  }
+  if (!lo) {
+    return [0, 0];
+  }
+  if (hi <= lo) {
+    lo -= pad;
+    hi += pad;
+  }
+  return [lo, hi];
+}
+
+function currentViewRange(state, full) {
+  if (!full[0] && !full[1]) {
+    return full;
+  }
+  let start = state.start;
+  let end = state.end;
+  if (!start || !end || end <= start) {
+    return full;
+  }
+  if (start < full[0]) {
+    start = full[0];
+  }
+  if (end > full[1]) {
+    end = full[1];
+  }
+  if (end <= start) {
+    return full;
+  }
+  return [start, end];
+}
+
+function resetViewRange(state, full) {
+  state.start = full[0];
+  state.end = full[1];
+  state.zoomed = false;
+}
+
+function setViewRange(state, full, start, end, minSpan = 3600) {
+  if (!full[0] && !full[1]) {
+    return;
+  }
+  let span = Math.max(0.001, end - start);
+  const fullSpan = Math.max(0.001, full[1] - full[0]);
+  if (span >= fullSpan * 0.999) {
+    state.start = full[0];
+    state.end = full[1];
+    state.zoomed = false;
+    return;
+  }
+  span = Math.max(Math.min(fullSpan, minSpan), Math.min(fullSpan, span));
+  if (start < full[0]) {
+    start = full[0];
+    end = start + span;
+  }
+  if (end > full[1]) {
+    end = full[1];
+    start = end - span;
+  }
+  if (start < full[0]) {
+    start = full[0];
+    end = start + span;
+  }
+  state.start = start;
+  state.end = end;
+  state.zoomed = true;
+}
+
+function zoomViewRange(state, full, deltaY, x, width, left, right,
+                       minSpan = 3600) {
+  if ((!full[0] && !full[1]) || !deltaY) {
+    return;
+  }
+  const view = currentViewRange(state, full);
+  const plot = Math.max(1, width - left - right);
+  const fraction = Math.max(0, Math.min(1, (x - left) / plot));
+  const span = Math.max(0.001, view[1] - view[0]);
+  const fullSpan = Math.max(0.001, full[1] - full[0]);
+  const steps = Math.max(0.1, Math.min(4, Math.abs(deltaY) / 120));
+  const factor = deltaY < 0 ? Math.pow(0.5, steps) : Math.pow(2, steps);
+  const newSpan = Math.max(Math.min(fullSpan, minSpan),
+                           Math.min(fullSpan, span * factor));
+  const anchor = view[0] + fraction * span;
+  const newStart = anchor - fraction * newSpan;
+  setViewRange(state, full, newStart, newStart + newSpan, minSpan);
+}
+
+function panViewRange(state, full, dx, width, left, right) {
+  if (!state.zoomed) {
+    return;
+  }
+  const view = currentViewRange(state, full);
+  const span = Math.max(0.001, view[1] - view[0]);
+  const plot = Math.max(1, width - left - right);
+  const delta = (-dx / plot) * span;
+  setViewRange(state, full, view[0] + delta, view[1] + delta);
+}
+
 function chartSetup(canvas, height) {
   const dpr = window.devicePixelRatio || 1;
   const width = Math.max(80, canvas.clientWidth || 320);
@@ -1066,7 +1194,7 @@ playerChart.addEventListener("mousemove", (event) => {
 serverChart.addEventListener("mouseleave", hideTip);
 playerChart.addEventListener("mouseleave", hideTip);
 
-function beginChartDrag(event, canvas, left, right) {
+function beginChartDrag(event, canvas, left, right, pan) {
   if (event.pointerType === "mouse" && event.button !== 0) {
     return;
   }
@@ -1076,6 +1204,7 @@ function beginChartDrag(event, canvas, left, right) {
     canvas,
     left,
     right,
+    pan: pan || panChartPixels,
   };
   try {
     canvas.setPointerCapture(event.pointerId);
@@ -1093,8 +1222,8 @@ function moveChartDrag(event) {
   const dx = event.clientX - chartDrag.lastX;
   chartDrag.lastX = event.clientX;
   if (Math.abs(dx) >= 0.5) {
-    panChartPixels(dx, chartDrag.canvas.clientWidth,
-                   chartDrag.left, chartDrag.right);
+    chartDrag.pan(dx, chartDrag.canvas.clientWidth,
+                  chartDrag.left, chartDrag.right);
   }
   event.preventDefault();
 }
@@ -1111,9 +1240,12 @@ function endChartDrag(event) {
   chartDrag = null;
 }
 
-function attachChartControls(canvas, left, right) {
+function attachChartControls(canvas, left, right, handlers = {}) {
+  const pan = handlers.pan || panChartPixels;
+  const zoom = handlers.zoom || zoomChartAt;
+  const reset = handlers.reset || resetChartView;
   canvas.addEventListener("pointerdown", (event) => {
-    beginChartDrag(event, canvas, left, right);
+    beginChartDrag(event, canvas, left, right, pan);
   });
   canvas.addEventListener("pointermove", moveChartDrag);
   canvas.addEventListener("pointerup", endChartDrag);
@@ -1121,18 +1253,30 @@ function attachChartControls(canvas, left, right) {
   canvas.addEventListener("wheel", (event) => {
     event.preventDefault();
     const rect = canvas.getBoundingClientRect();
-    zoomChartAt(event.deltaY, event.clientX - rect.left,
-                canvas.clientWidth, left, right);
+    zoom(event.deltaY, event.clientX - rect.left,
+         canvas.clientWidth, left, right);
   }, { passive: false });
   canvas.addEventListener("dblclick", (event) => {
     event.preventDefault();
-    resetChartView();
+    reset();
   });
 }
 
 attachChartControls(serverChart, 40, 8);
 attachChartControls(playerChart, 92, 8);
+attachChartControls(onlineChart, 64, 14, {
+  pan: onlinePan,
+  zoom: onlineZoom,
+  reset: resetOnlineView,
+});
+attachChartControls(versionHistoryChart, 64, 14, {
+  pan: versionHistoryPan,
+  zoom: versionHistoryZoom,
+  reset: resetVersionHistoryView,
+});
 resetZoomBtn.addEventListener("click", resetChartView);
+onlineResetZoom.addEventListener("click", resetOnlineView);
+versionHistoryReset.addEventListener("click", resetVersionHistoryView);
 
 new ResizeObserver((entries) => {
   const width = Math.round(entries[0].contentRect.width);
@@ -1560,6 +1704,34 @@ function buildOnlinePoints(points) {
   return Array.from(byTime.values()).sort((a, b) => a.t - b.t);
 }
 
+function onlineFullRange() {
+  return pointsTimeRange((onlineData && onlineData.points) || []);
+}
+
+function resetOnlineView() {
+  resetViewRange(onlineRange, onlineFullRange());
+  if (onlineResetZoom) {
+    onlineResetZoom.hidden = true;
+  }
+  scheduleOnlineRender();
+}
+
+function onlineZoom(deltaY, x, width, left, right) {
+  zoomViewRange(onlineRange, onlineFullRange(), deltaY, x, width, left, right);
+  if (onlineResetZoom) {
+    onlineResetZoom.hidden = !onlineRange.zoomed;
+  }
+  scheduleOnlineRender();
+}
+
+function onlinePan(dx, width, left, right) {
+  panViewRange(onlineRange, onlineFullRange(), dx, width, left, right);
+  if (onlineResetZoom) {
+    onlineResetZoom.hidden = !onlineRange.zoomed;
+  }
+  scheduleOnlineRender();
+}
+
 function drawOnlineChart() {
   const points = (onlineData && onlineData.points) || [];
   const hover = onlineGeom ? onlineGeom.hover : -1;
@@ -1580,9 +1752,20 @@ function drawOnlineChart() {
   const bottom = 30;
   const pw = Math.max(1, w - left - right);
   const ph = Math.max(1, h - top - bottom);
+  const full = onlineFullRange();
+  const [t0, t1] = currentViewRange(onlineRange, full);
+  const span = Math.max(1, t1 - t0);
+  if (onlineResetZoom) {
+    onlineResetZoom.hidden = !onlineRange.zoomed;
+  }
+  if (onlineTitle) {
+    onlineTitle.textContent = "SERVERS ONLINE PER HOUR" +
+      (onlineRange.zoomed ? " • ZOOMED" : "");
+  }
+  const visible = points.filter((point) => point.t >= t0 && point.t <= t1);
   let minRaw = Infinity;
   let maxRaw = 0;
-  for (const point of points) {
+  for (const point of (visible.length ? visible : points)) {
     minRaw = Math.min(minRaw, point.online);
     maxRaw = Math.max(maxRaw, point.online);
   }
@@ -1612,15 +1795,6 @@ function drawOnlineChart() {
   }
   ctx.globalAlpha = 1;
 
-  const firstTime = points[0].t;
-  const lastTime = points[points.length - 1].t;
-  let t0 = firstTime;
-  let t1 = lastTime;
-  if (t1 <= t0) {
-    t0 -= 1800;
-    t1 += 1800;
-  }
-  const span = Math.max(1, t1 - t0);
   const xAt = (t) => left + (((t - t0) / span) * pw);
   const yAt = (value) => {
     const ratio = (value - valueMin) / valueSpan;
@@ -1628,13 +1802,17 @@ function drawOnlineChart() {
   };
   const base = top + ph;
 
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(left, top, pw, ph);
+  ctx.clip();
   if (points.length > 1) {
     ctx.beginPath();
-    ctx.moveTo(xAt(firstTime), base);
+    ctx.moveTo(xAt(points[0].t), base);
     for (const point of points) {
       ctx.lineTo(xAt(point.t), yAt(point.online));
     }
-    ctx.lineTo(xAt(lastTime), base);
+    ctx.lineTo(xAt(points[points.length - 1].t), base);
     ctx.closePath();
     ctx.fillStyle = CHART_COLORS[0];
     ctx.globalAlpha = 0.15;
@@ -1651,17 +1829,18 @@ function drawOnlineChart() {
   ctx.lineWidth = 1.5;
   ctx.stroke();
 
-  if (points.length <= 300) {
+  if (visible.length <= 300) {
     ctx.fillStyle = CHART_COLORS[0];
-    for (const point of points) {
+    for (const point of visible) {
       ctx.beginPath();
       ctx.arc(xAt(point.t), yAt(point.online), 1.5, 0, Math.PI * 2);
       ctx.fill();
     }
   }
+  ctx.restore();
 
-  if (hover >= 0 && hover < points.length) {
-    const point = points[hover];
+  if (hover >= 0 && hover < visible.length) {
+    const point = visible[hover];
     const x = xAt(point.t);
     ctx.strokeStyle = text;
     ctx.globalAlpha = 0.35;
@@ -1698,7 +1877,15 @@ function drawOnlineChart() {
   }
   ctx.globalAlpha = 1;
 
-  onlineGeom = { left, top, pw, ph, t0, span, points, hover };
+  if (!visible.length) {
+    ctx.fillStyle = text;
+    ctx.globalAlpha = 0.6;
+    ctx.textAlign = "center";
+    ctx.fillText("No samples in this zoom window", left + pw / 2, top + ph / 2);
+    ctx.globalAlpha = 1;
+  }
+
+  onlineGeom = { left, top, pw, ph, t0, span, points, visible, hover };
 }
 
 function scheduleOnlineRender() {
@@ -1727,8 +1914,8 @@ function onlineIndexAt(clientX) {
     ((x - onlineGeom.left) / onlineGeom.pw) * onlineGeom.span;
   let best = -1;
   let bestDistance = Infinity;
-  for (let i = 0; i < onlineGeom.points.length; i += 1) {
-    const distance = Math.abs(onlineGeom.points[i].t - target);
+  for (let i = 0; i < onlineGeom.visible.length; i += 1) {
+    const distance = Math.abs(onlineGeom.visible[i].t - target);
     if (distance < bestDistance) {
       best = i;
       bestDistance = distance;
@@ -1738,11 +1925,11 @@ function onlineIndexAt(clientX) {
 }
 
 function showOnlineTip(index, clientX, clientY) {
-  if (!onlineGeom || index < 0 || index >= onlineGeom.points.length) {
+  if (!onlineGeom || index < 0 || index >= onlineGeom.visible.length) {
     onlineTip.hidden = true;
     return;
   }
-  const point = onlineGeom.points[index];
+  const point = onlineGeom.visible[index];
   onlineTip.textContent =
     `${chartTime(point.t)} — ${point.online.toLocaleString()} online` +
     (point.total ? ` of ${point.total.toLocaleString()}` : "");
@@ -1760,7 +1947,6 @@ function renderOnline() {
   if (!onlineData) {
     return;
   }
-  onlineTitle.textContent = "SERVERS ONLINE PER HOUR";
   drawOnlineChart();
 }
 
@@ -1779,7 +1965,11 @@ function loadOnline(prefix = "") {
   }
   const points = buildOnlinePoints(parsed.points);
   onlineData = { points };
+  resetViewRange(onlineRange, pointsTimeRange(points));
   onlineTip.hidden = true;
+  if (onlineResetZoom) {
+    onlineResetZoom.hidden = true;
+  }
   renderOnline();
   if (!points.length) {
     setStatus(`${prefix}No hourly online samples recorded yet.`);
@@ -1794,14 +1984,38 @@ function loadOnline(prefix = "") {
 
 // ------------------------------------------------------------- version pie
 
-const VERSION_COLORS = [
-  ...CHART_COLORS,
-  "#c27ba0", "#9fc5e8", "#b45f5f", "#6aa84f",
-  "#d6a33a", "#5f9ea0", "#8e7cc3", "#d17b5e",
-  "#7f9c63", "#c98b5e", "#8c6bb1", "#d9a5b3",
-  "#7fb3a6", "#b0a160",
-];
 const VERSION_MAX_SLICES = 15;
+const VERSION_COLOR_CACHE = new Map();
+
+// Version colors are tied to the version label, not to its rank, so a
+// version keeps the same color in the pie and history graph even when its
+// rank changes between snapshots.
+function versionColor(label) {
+  if (label === "Other") {
+    return "#9e9e9e";
+  }
+  const key = String(label ?? "");
+  const cached = VERSION_COLOR_CACHE.get(key);
+  if (cached) {
+    return cached;
+  }
+  let hash = 2166136261;
+  for (let i = 0; i < key.length; i += 1) {
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  // Final avalanche step so similar version strings ("26.3" vs "26.4")
+  // do not land on neighboring hues.
+  hash = Math.imul(hash ^ (hash >>> 16), 2246822507);
+  hash = Math.imul(hash ^ (hash >>> 13), 3266489909);
+  hash = (hash ^ (hash >>> 16)) >>> 0;
+  const hue = hash % 360;
+  const saturation = 55 + ((hash >>> 9) % 16);
+  const lightness = 56 + ((hash >>> 17) % 12);
+  const color = `hsl(${hue}, ${saturation}%, ${lightness}%)`;
+  VERSION_COLOR_CACHE.set(key, color);
+  return color;
+}
 
 function cleanVersionLabel(raw) {
   return String(raw || "")
@@ -1991,10 +2205,8 @@ function limitVersionCategories(categories) {
     kept.push(other);
     list = kept;
   }
-  list.forEach((category, index) => {
-    category.color = category.label === "Other"
-      ? "#9e9e9e"
-      : VERSION_COLORS[index % VERSION_COLORS.length];
+  list.forEach((category) => {
+    category.color = versionColor(category.label);
   });
   const total = list.reduce((sum, category) => sum + category.count, 0);
   return { total, categories: list, otherCategories };
@@ -2131,7 +2343,12 @@ function scheduleVersionRender() {
   versionRenderPending = true;
   requestAnimationFrame(() => {
     versionRenderPending = false;
-    if (currentView === "versions") {
+    if (currentView !== "versions") {
+      return;
+    }
+    if (versionsSubView === "graph") {
+      drawVersionHistoryChart();
+    } else {
       drawVersionChart();
       drawVersionOtherChart();
     }
@@ -2274,13 +2491,376 @@ function hideVersionOtherPie() {
   scheduleVersionRender();
 }
 
-function renderVersions() {
+function renderVersionPie() {
   if (!versionData) {
     return;
   }
   versionsTitle.textContent = "MINECRAFT VERSION DISTRIBUTION";
   drawVersionChart();
   drawVersionOtherChart();
+}
+
+function buildVersionHistory(parsed) {
+  const rawCategories = parsed && Array.isArray(parsed.categories)
+    ? parsed.categories
+    : [];
+  const categories = [];
+  for (const raw of rawCategories) {
+    const label = String(raw || "Unknown");
+    categories.push({ label, color: versionColor(label) });
+  }
+  const rawSamples = parsed && Array.isArray(parsed.samples)
+    ? parsed.samples
+    : [];
+  const samples = [];
+  let grandTotal = 0;
+  for (const raw of rawSamples) {
+    const t = Number(raw.t) || 0;
+    if (t <= 0 || !Array.isArray(raw.counts) || !categories.length) {
+      continue;
+    }
+    const counts = new Array(categories.length).fill(0);
+    let total = 0;
+    for (let i = 0; i < categories.length; i += 1) {
+      const count = Math.max(0, Number(raw.counts[i]) || 0);
+      counts[i] = count;
+      total += count;
+    }
+    if (total > 0) {
+      samples.push({ t, counts, total });
+      grandTotal += total;
+    }
+  }
+  samples.sort((a, b) => a.t - b.t);
+  return { samples, categories, total: grandTotal };
+}
+
+function versionHistoryFullRange() {
+  return pointsTimeRange((versionHistoryData && versionHistoryData.samples) || []);
+}
+
+function resetVersionHistoryView() {
+  resetViewRange(versionHistoryRange, versionHistoryFullRange());
+  if (versionHistoryReset) {
+    versionHistoryReset.hidden = true;
+  }
+  scheduleVersionRender();
+}
+
+function versionHistoryZoom(deltaY, x, width, left, right) {
+  zoomViewRange(versionHistoryRange, versionHistoryFullRange(),
+                deltaY, x, width, left, right);
+  if (versionHistoryReset) {
+    versionHistoryReset.hidden = !versionHistoryRange.zoomed;
+  }
+  scheduleVersionRender();
+}
+
+function versionHistoryPan(dx, width, left, right) {
+  panViewRange(versionHistoryRange, versionHistoryFullRange(),
+               dx, width, left, right);
+  if (versionHistoryReset) {
+    versionHistoryReset.hidden = !versionHistoryRange.zoomed;
+  }
+  scheduleVersionRender();
+}
+
+function drawVersionHistoryChart() {
+  if (versionsTitle) {
+    versionsTitle.textContent = "MINECRAFT VERSION HISTORY" +
+      (versionHistoryRange.zoomed ? " • ZOOMED" : "");
+  }
+  const data = versionHistoryData;
+  if (!data || !data.samples.length || !data.categories.length) {
+    versionHistoryGeom = null;
+    versionHistoryChart.hidden = true;
+    versionHistoryEmpty.hidden = false;
+    versionHistoryEmpty.textContent =
+      "No hourly version samples recorded yet.";
+    if (versionHistoryLegend) {
+      versionHistoryLegend.replaceChildren();
+    }
+    if (versionHistoryReset) {
+      versionHistoryReset.hidden = true;
+    }
+    return;
+  }
+  versionHistoryChart.hidden = false;
+  versionHistoryEmpty.hidden = true;
+  if (versionHistoryReset) {
+    versionHistoryReset.hidden = !versionHistoryRange.zoomed;
+  }
+  const { ctx, w, h, text } = chartSetup(versionHistoryChart, 360);
+  const left = 64;
+  const right = 14;
+  const top = 18;
+  const bottom = 30;
+  const pw = Math.max(1, w - left - right);
+  const ph = Math.max(1, h - top - bottom);
+  const full = versionHistoryFullRange();
+  const [t0, t1] = currentViewRange(versionHistoryRange, full);
+  const span = Math.max(1, t1 - t0);
+  const visible = data.samples.filter(
+    (sample) => sample.t >= t0 && sample.t <= t1,
+  );
+  let maxTotal = 1;
+  for (const sample of (visible.length ? visible : data.samples)) {
+    maxTotal = Math.max(maxTotal, sample.total);
+  }
+  const { bottom: valueMin, top: valueMax, steps } =
+    niceRange(0, maxTotal);
+  const valueSpan = Math.max(1, valueMax - valueMin);
+  const mid = "rgba(128,128,128,0.4)";
+
+  ctx.font = "11px ui-monospace, monospace";
+  ctx.textBaseline = "middle";
+  for (let g = 0; g <= steps; g += 1) {
+    const value = valueMin + (valueSpan * g) / steps;
+    const y = top + ph - (ph * g) / steps;
+    ctx.strokeStyle = mid;
+    ctx.globalAlpha = g === 0 ? 0.8 : 0.45;
+    ctx.beginPath();
+    ctx.moveTo(left, y + 0.5);
+    ctx.lineTo(left + pw, y + 0.5);
+    ctx.stroke();
+    ctx.globalAlpha = 0.75;
+    ctx.fillStyle = text;
+    ctx.textAlign = "right";
+    ctx.fillText(Math.round(value).toLocaleString(), left - 5, y);
+  }
+  ctx.globalAlpha = 1;
+
+  const xAt = (t) => left + (((t - t0) / span) * pw);
+  const yAt = (value) => {
+    const ratio = (value - valueMin) / valueSpan;
+    return top + ph - Math.max(0, Math.min(1, ratio)) * ph;
+  };
+
+  let firstVisible = -1;
+  let lastVisible = -1;
+  for (let i = 0; i < data.samples.length; i += 1) {
+    const sample = data.samples[i];
+    if (sample.t >= t0 && sample.t <= t1) {
+      if (firstVisible < 0) {
+        firstVisible = i;
+      }
+      lastVisible = i;
+    }
+  }
+  const drawSamples = firstVisible >= 0
+    ? data.samples.slice(Math.max(0, firstVisible - 1),
+                         Math.min(data.samples.length, lastVisible + 2))
+    : [];
+  const cumulative = drawSamples.map((sample) => {
+    const out = new Array(data.categories.length + 1).fill(0);
+    for (let i = 0; i < data.categories.length; i += 1) {
+      out[i + 1] = out[i] + (sample.counts[i] || 0);
+    }
+    return out;
+  });
+
+  if (drawSamples.length) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(left, top, pw, ph);
+    ctx.clip();
+    for (let categoryIndex = 0;
+         categoryIndex < data.categories.length;
+         categoryIndex += 1) {
+      const category = data.categories[categoryIndex];
+      ctx.fillStyle = category.color;
+      if (drawSamples.length === 1) {
+        const x = xAt(drawSamples[0].t);
+        const y0 = yAt(cumulative[0][categoryIndex]);
+        const y1 = yAt(cumulative[0][categoryIndex + 1]);
+        ctx.fillRect(x - 2, Math.min(y0, y1), 4, Math.abs(y1 - y0));
+        continue;
+      }
+      ctx.beginPath();
+      for (let i = 0; i < drawSamples.length; i += 1) {
+        const x = xAt(drawSamples[i].t);
+        const y = yAt(cumulative[i][categoryIndex]);
+        if (i === 0) {
+          ctx.moveTo(x, y);
+        } else {
+          ctx.lineTo(x, y);
+        }
+      }
+      for (let i = drawSamples.length - 1; i >= 0; i -= 1) {
+        ctx.lineTo(xAt(drawSamples[i].t),
+                   yAt(cumulative[i][categoryIndex + 1]));
+      }
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  const hover = versionHistoryGeom ? versionHistoryGeom.hover : -1;
+  if (hover >= 0 && hover < visible.length) {
+    const x = xAt(visible[hover].t);
+    ctx.strokeStyle = text;
+    ctx.globalAlpha = 0.35;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, top);
+    ctx.lineTo(x, top + ph);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  const tickCount = Math.max(2, Math.min(5, Math.floor(pw / 120) + 1));
+  ctx.fillStyle = text;
+  ctx.globalAlpha = 0.7;
+  ctx.textBaseline = "alphabetic";
+  for (let i = 0; i < tickCount; i += 1) {
+    const fraction = tickCount === 1 ? 0.5 : i / (tickCount - 1);
+    const t = t0 + span * fraction;
+    let align = "center";
+    let x = left + pw * fraction;
+    if (i === 0) {
+      align = "left";
+      x = left;
+    } else if (i === tickCount - 1) {
+      align = "right";
+      x = left + pw;
+    }
+    ctx.textAlign = align;
+    ctx.fillText(chartTime(t), x, h - 9);
+  }
+  ctx.globalAlpha = 1;
+
+  if (!visible.length) {
+    ctx.fillStyle = text;
+    ctx.globalAlpha = 0.6;
+    ctx.textAlign = "center";
+    ctx.fillText("No samples in this zoom window",
+                 left + pw / 2, top + ph / 2);
+    ctx.globalAlpha = 1;
+  }
+
+  versionHistoryGeom = {
+    left, top, pw, ph, t0, span, categories: data.categories,
+    visible, hover,
+  };
+}
+
+function versionHistoryIndexAt(clientX) {
+  if (!versionHistoryGeom) {
+    return -1;
+  }
+  const rect = versionHistoryChart.getBoundingClientRect();
+  const x = clientX - rect.left;
+  if (x < versionHistoryGeom.left ||
+      x > versionHistoryGeom.left + versionHistoryGeom.pw) {
+    return -1;
+  }
+  const target = versionHistoryGeom.t0 +
+    ((x - versionHistoryGeom.left) / versionHistoryGeom.pw) *
+      versionHistoryGeom.span;
+  let best = -1;
+  let bestDistance = Infinity;
+  for (let i = 0; i < versionHistoryGeom.visible.length; i += 1) {
+    const distance = Math.abs(versionHistoryGeom.visible[i].t - target);
+    if (distance < bestDistance) {
+      best = i;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+function showVersionHistoryTip(index, clientX, clientY) {
+  if (!versionHistoryGeom || index < 0 ||
+      index >= versionHistoryGeom.visible.length) {
+    versionHistoryTip.hidden = true;
+    return;
+  }
+  const sample = versionHistoryGeom.visible[index];
+  const lines = [
+    `${chartTime(sample.t)} — ${sample.total.toLocaleString()} online`,
+  ];
+  for (let i = 0; i < versionHistoryGeom.categories.length; i += 1) {
+    const count = sample.counts[i] || 0;
+    if (!count) {
+      continue;
+    }
+    const category = versionHistoryGeom.categories[i];
+    const percent = ((count / sample.total) * 100).toFixed(1);
+    lines.push(`${category.label}: ${percent}% ` +
+               `(${count.toLocaleString()})`);
+  }
+  versionHistoryTip.textContent = lines.join("\n");
+  versionHistoryTip.hidden = false;
+  const rect = versionHistoryChart.parentElement.getBoundingClientRect();
+  const width = versionHistoryTip.offsetWidth || 220;
+  const height = versionHistoryTip.offsetHeight || 80;
+  const x = Math.max(4, Math.min(rect.width - width - 4,
+                                  clientX - rect.left + 12));
+  const y = Math.max(4, Math.min(rect.height - height - 4,
+                                  clientY - rect.top - height - 10));
+  versionHistoryTip.style.left = `${x}px`;
+  versionHistoryTip.style.top = `${y}px`;
+}
+
+function renderVersionHistoryLegend() {
+  if (!versionHistoryLegend) {
+    return;
+  }
+  versionHistoryLegend.replaceChildren();
+  const categories = (versionHistoryData && versionHistoryData.categories) || [];
+  for (const category of categories) {
+    const item = document.createElement("span");
+    item.className = "versionLegendItem";
+    const swatch = document.createElement("span");
+    swatch.className = "versionLegendSwatch";
+    swatch.style.backgroundColor = category.color;
+    const label = document.createElement("span");
+    label.textContent = category.label;
+    item.append(swatch, label);
+    versionHistoryLegend.appendChild(item);
+  }
+}
+
+function updateVersionsStatus(prefix = "") {
+  if (versionsSubView === "graph") {
+    const samples = (versionHistoryData && versionHistoryData.samples) || [];
+    if (!samples.length) {
+      setStatus(`${prefix}No hourly version samples recorded yet.`);
+      return;
+    }
+    const first = samples[0];
+    const last = samples[samples.length - 1];
+    setStatus(`${prefix}${plural(samples.length, "hourly version sample")} | ` +
+              `${chartTime(first.t)} – ${chartTime(last.t)}`);
+  } else if (!versionData || !versionData.total) {
+    setStatus(`${prefix}No version data recorded.`);
+  } else {
+    setStatus(`${prefix}${plural(versionData.total, "online server")} across ` +
+              `${plural(versionData.categories.length, "version group")}`);
+  }
+}
+
+function applyVersionsSubView() {
+  const graph = versionsSubView === "graph";
+  if (versionHistoryPanel) {
+    versionHistoryPanel.hidden = !graph;
+  }
+  if (versionPiePanel) {
+    versionPiePanel.hidden = graph;
+  }
+  versionsGraphTab.classList.toggle("active", graph);
+  versionsPieTab.classList.toggle("active", !graph);
+  versionsGraphTab.setAttribute("aria-selected", String(graph));
+  versionsPieTab.setAttribute("aria-selected", String(!graph));
+  if (graph) {
+    versionTip.hidden = true;
+    versionDetails.hidden = true;
+    drawVersionHistoryChart();
+  } else {
+    versionHistoryTip.hidden = true;
+    renderVersionPie();
+  }
 }
 
 function loadVersions(prefix = "") {
@@ -2306,13 +2886,23 @@ function loadVersions(prefix = "") {
   versionOtherData = null;
   versionOtherGeom = null;
   versionOtherChart.hidden = true;
-  renderVersions();
-  if (!versionData.total) {
-    setStatus(`${prefix}No version data recorded.`);
-    return;
+
+  let historyParsed = null;
+  try {
+    historyParsed = JSON.parse(mc.versionHistory());
+  } catch (error) {
+    historyParsed = null;
   }
-  setStatus(`${prefix}${plural(versionData.total, "online server")} across ` +
-            `${plural(versionData.categories.length, "version group")}`);
+  versionHistoryData = buildVersionHistory(historyParsed);
+  resetViewRange(versionHistoryRange, versionHistoryFullRange());
+  versionHistoryTip.hidden = true;
+  versionHistoryGeom = null;
+  if (versionHistoryReset) {
+    versionHistoryReset.hidden = true;
+  }
+  renderVersionHistoryLegend();
+  applyVersionsSubView();
+  updateVersionsStatus(prefix);
 }
 
 function setView(view) {
@@ -2345,6 +2935,7 @@ function setView(view) {
   dailyTip.hidden = true;
   onlineTip.hidden = true;
   versionTip.hidden = true;
+  versionHistoryTip.hidden = true;
   versionDetails.hidden = true;
   if (versionGeom) {
     versionGeom.hover = -1;
@@ -2375,6 +2966,22 @@ tableViewTab.addEventListener("click", () => setView("table"));
 dailyViewTab.addEventListener("click", () => setView("daily"));
 onlineViewTab.addEventListener("click", () => setView("online"));
 versionsViewTab.addEventListener("click", () => setView("versions"));
+versionsGraphTab.addEventListener("click", () => {
+  if (versionsSubView === "graph") {
+    return;
+  }
+  versionsSubView = "graph";
+  applyVersionsSubView();
+  updateVersionsStatus();
+});
+versionsPieTab.addEventListener("click", () => {
+  if (versionsSubView === "pie") {
+    return;
+  }
+  versionsSubView = "pie";
+  applyVersionsSubView();
+  updateVersionsStatus();
+});
 
 dailyChart.addEventListener("mousemove", (event) => {
   if (!dailyGeom) {
@@ -2429,6 +3036,34 @@ onlineChart.addEventListener("mouseleave", () => {
   if (onlineGeom && onlineGeom.hover >= 0) {
     onlineGeom.hover = -1;
     scheduleOnlineRender();
+  }
+});
+
+versionHistoryChart.addEventListener("mousemove", (event) => {
+  if (!versionHistoryGeom) {
+    return;
+  }
+  const index = versionHistoryIndexAt(event.clientX);
+  if (index === versionHistoryGeom.hover) {
+    if (index >= 0) {
+      showVersionHistoryTip(index, event.clientX, event.clientY);
+    }
+    return;
+  }
+  versionHistoryGeom.hover = index;
+  scheduleVersionRender();
+  if (index >= 0) {
+    showVersionHistoryTip(index, event.clientX, event.clientY);
+  } else {
+    versionHistoryTip.hidden = true;
+  }
+});
+
+versionHistoryChart.addEventListener("mouseleave", () => {
+  versionHistoryTip.hidden = true;
+  if (versionHistoryGeom && versionHistoryGeom.hover >= 0) {
+    versionHistoryGeom.hover = -1;
+    scheduleVersionRender();
   }
 });
 
@@ -3027,6 +3662,7 @@ async function boot() {
       dailyNew: core.cwrap("mc_daily_new", "string", []),
       onlineHistory: core.cwrap("mc_online_history", "string", []),
       versionStats: core.cwrap("mc_version_stats", "string", []),
+      versionHistory: core.cwrap("mc_version_history", "string", []),
       ip: core.cwrap("mc_ip", "string", ["number"]),
     };
 
