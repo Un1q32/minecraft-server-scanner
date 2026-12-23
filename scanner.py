@@ -307,10 +307,11 @@ _HISTORY_PRUNE_LOCK = threading.Lock()
 
 
 def prune_old_history(force=False):
-    """Drop activity history beyond the retention window (hourly by default).
+    """Thin activity history by age (hourly by default).
 
-    Each server's first and newest sighting are kept so first/last-seen
-    dates survive.  Seen names live on server_state.players_ever and are
+    Older sightings are thinned and averaged, never deleted by age.  Each
+    server's first and newest sighting are kept so first/last-seen dates
+    survive.  Seen names live on server_state.players_ever and are
     unaffected.
     """
     global _LAST_HISTORY_PRUNE
@@ -324,8 +325,9 @@ def prune_old_history(force=False):
         with _SERVER_DB_LOCK:
             con = _server_db_connect()
             try:
-                removed = db_format.prune_history(con)
+                stats = db_format.prune_activity(con)
                 con.commit()
+                removed = int(stats.get("thinned", 0))
             finally:
                 con.close()
         _LAST_HISTORY_PRUNE = time.time()
@@ -1576,8 +1578,8 @@ def deduplicate_local_db(vacuum=True, mark_dirty=True, activity=False):
     Returns the db_format stats plus before/after file sizes.  ``mark_dirty``
     makes the merged representative upload on the next sync; downloaded
     snapshots should pass False so they stay clean.  ``activity`` also applies
-    the shared 4-day retention and 5-minute thinning so the local history
-    matches what the server actually stores.
+    the shared age-based activity thinning so the local history matches what
+    the server actually stores.
     """
     init_server_db()
     path = os.path.abspath(SERVERS_DB_FILE)
@@ -3214,13 +3216,13 @@ def mark_maintenance_run():
 def dedupe_and_compact(force=False, verbose=False):
     """Apply the shared DB's maintenance rules locally, then reclaim space.
 
-    The server merges same-host duplicate ports, retains four days of
-    history, and thins sightings to 5 minutes.  A client that only
-    upserts keeps deleted ports and local high-resolution points forever,
-    which bloats the file, makes rescan tiers treat stale ports as overdue,
-    and leaves the local DB larger than the server snapshot.  The pass is
-    limited to once per MAINTENANCE_INTERVAL (tracked in db_meta, so separate
-    mcscan --sync processes honor it too).
+    The server merges same-host duplicate ports and thins old activity
+    history by age.  A client that only upserts keeps deleted ports and
+    local high-resolution points forever, which bloats the file, makes
+    rescan tiers treat stale ports as overdue, and leaves the local DB larger
+    than the server snapshot.  The pass is limited to once per
+    MAINTENANCE_INTERVAL (tracked in db_meta, so separate mcscan --sync
+    processes honor it too).
     """
     if NETDB_LOW_MEMORY and not force:
         return {"skipped": "low-memory"}
@@ -3229,7 +3231,7 @@ def dedupe_and_compact(force=False, verbose=False):
             print("  local maintenance: not due", flush=True)
         return {}
     if verbose:
-        print("  local maintenance: dedupe, retention, thinning, vacuum "
+        print("  local maintenance: dedupe, age thinning, vacuum "
               "(this can take a minute on slow storage)...", flush=True)
     stats = deduplicate_local_db(vacuum=True, mark_dirty=True, activity=True)
     mark_maintenance_run()

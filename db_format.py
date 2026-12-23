@@ -20,8 +20,8 @@ names over and over.  Names are separated by ``\\x1f`` (a control character
 that filtered player names cannot contain).
 
 The current format also keeps ``server_first_seen``, a small side table
-with one durable discovery time per server.  Activity rows are pruned after
-four days, so ``server_history`` alone cannot preserve the real first-seen
+with one durable discovery time per server.  Older activity rows are thinned
+by age, so ``server_history`` alone cannot preserve the real first-seen
 date; the ``servers`` view prefers the side-table value and falls back to
 the oldest surviving sighting for rows created before the table existed.
 If a server was marked offline and later returns with a different MOTD, its
@@ -80,7 +80,7 @@ SERVER_IDS_SCHEMA = (
 )
 
 # Durable discovery time.  server_history cannot hold this forever because
-# activity rows are pruned after four days; this small side table keeps one
+# old activity rows are thinned and averaged; this small side table keeps one
 # row per server and survives even when an old scanner replaces server_state.
 SERVER_FIRST_SEEN_SCHEMA = (
     "CREATE TABLE IF NOT EXISTS server_first_seen ("
@@ -621,41 +621,40 @@ def _insert_history(con, ip_port, seen_at, players_online, max_players,
     return (server_id, seen_at) if changed else None
 
 
-# Activity history retention and thinning.  Sighting rows power the
-# charts; players_ever lives in server_state and is never touched here.
-HISTORY_RETENTION_SECONDS = 4 * 86400
+# Activity history thinning.  Sighting rows power the charts; players_ever
+# lives in server_state and is never touched here.  Older history is thinned
+# to progressively coarser spacing but is never deleted by age.
+HISTORY_RETENTION_SECONDS = 4 * 86400  # legacy name; age deletion removed
 ACTIVITY_GAP_SECONDS = 5 * 60
-# Backwards-compatible names: all sightings now use the same 5-minute
-# thinning resolution, including empty/offline servers.
+# Backwards-compatible names: all sightings share the same base resolution
+# when they are recent; age-based tiers below thin older rows further.
 ACTIVITY_PLAYER_GAP_SECONDS = ACTIVITY_GAP_SECONDS
 ACTIVITY_EMPTY_GAP_SECONDS = ACTIVITY_GAP_SECONDS
+# (minimum age in seconds, minimum retained spacing in seconds)
+ACTIVITY_THINNING_TIERS = (
+    (7 * 86400, 3 * 3600),
+    (4 * 86400, 3600),
+    (2 * 86400, 30 * 60),
+    (3 * 3600, 15 * 60),
+)
 
 
-def prune_history(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SECONDS,
+def activity_thinning_gap(age_seconds, base_gap_seconds=ACTIVITY_GAP_SECONDS):
+    """Return the minimum spacing for activity data of the given age."""
+    age = float(age_seconds or 0)
+    for minimum_age, gap in ACTIVITY_THINNING_TIERS:
+        if age > minimum_age:
+            return float(gap)
+    return float(base_gap_seconds)
+
+
+def prune_history(con: sqlite3.Connection, max_age_seconds=None,
                   now=None) -> int:
-    """Delete sightings older than the retention window.
+    """Retained for compatibility: old sightings are no longer deleted.
 
-    The oldest and newest sighting per server are always kept, even when
-    they are older than the window: first-seen dates stay accurate for the
-    daily discovery graph and last-seen dates survive for dormant servers
-    and the rescan tiers.  The seen-names roster (``players_ever``) is
-    stored on server_state and is not affected.
+    Activity history is thinned by :func:`prune_activity` according to age
+    instead.  This still removes placeholder servers and deduplicates ports.
     """
-    cutoff = (time.time() if now is None else float(now)) - max_age_seconds
-    cur = con.execute(
-        "DELETE FROM server_history"
-        " WHERE seen_at < ?"
-        "   AND EXISTS (SELECT 1 FROM server_history newer"
-        "               WHERE newer.server_id = server_history.server_id"
-        "                 AND newer.seen_at > server_history.seen_at)"
-        "   AND EXISTS (SELECT 1 FROM server_history older"
-        "               WHERE older.server_id = server_history.server_id"
-        "                 AND older.seen_at < server_history.seen_at)",
-        (cutoff,))
-    removed = max(0, int(cur.rowcount or 0))
-    if removed:
-        clean_unsynced_history(con)
-        clean_history_changes(con)
     try:
         remove_placeholder_servers(con)
     except Exception:
@@ -664,7 +663,7 @@ def prune_history(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SEC
         deduplicate_ports(con, mark_dirty=False, log_changes=True)
     except Exception:
         pass
-    return removed
+    return 0
 
 
 PLACEHOLDER_MOTD = "server not found for the given address"
@@ -761,22 +760,25 @@ def remove_placeholder_servers(con: sqlite3.Connection) -> int:
     return removed
 
 
-def prune_activity(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SECONDS,
+def prune_activity(con: sqlite3.Connection, max_age_seconds=None,
                    player_gap_seconds=ACTIVITY_GAP_SECONDS,
                    empty_gap_seconds=None, now=None) -> dict:
-    """Drop old sightings and thin the rest to the 5-minute resolution.
+    """Thin activity history by age and average player counts per period.
 
-    Every sighting is kept at most once per ``player_gap_seconds`` (5
-    minutes by default), regardless of whether players were online, so a
-    short empty period does not discard a server's 5-minute history.
-    ``empty_gap_seconds`` is accepted for callers using the old signature and
-    ignored.  The first and newest sighting of every server are always kept
-    so first/last-seen and the latest activity survive.  ``prune_history``
-    keeps the newest row even when it is older than the retention window.
-    Returns counts for old rows removed and rows thinned.
+    Recent sightings use ``player_gap_seconds`` (5 minutes).  Older data is
+    thinned to 15 minutes after 3 hours, 30 minutes after 2 days, 1 hour
+    after 4 days, and 3 hours after a week.  Nothing is deleted by age.
+    Measurements collapsed into a retained point are averaged into that
+    point's ``players_online`` value.  The first and newest sighting of each
+    server are kept.  ``max_age_seconds`` and ``empty_gap_seconds`` are
+    accepted for compatibility with older callers and ignored.
     """
     now = time.time() if now is None else float(now)
-    removed_old = prune_history(con, max_age_seconds, now)
+    removed_old = 0
+    try:
+        prune_history(con)
+    except Exception:
+        pass
 
     con.execute("DROP TABLE IF EXISTS temp.history_prune_ids")
     con.execute(
@@ -784,55 +786,88 @@ def prune_activity(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SE
         " server_id INTEGER NOT NULL, seen_at INTEGER NOT NULL,"
         " PRIMARY KEY (server_id, seen_at)) WITHOUT ROWID")
     rows = con.execute(
-        "SELECT server_id, seen_at FROM server_history"
+        "SELECT server_id, seen_at, players_online FROM server_history"
         " ORDER BY server_id ASC, seen_at ASC")
     pending = []
     current_server = None
     last_kept = 0.0
+    anchor_seen = None
+    anchor_players = None
     last_was_deleted = False
     batch = []
-
-    def flush_pending():
-        nonlocal pending, batch
-        if pending:
-            batch.extend(pending)
-            pending = []
+    update_batch = []
+    thinned_total = 0
 
     def flush_batch():
-        nonlocal batch
+        nonlocal batch, thinned_total
         if batch:
             con.executemany(
                 "INSERT OR IGNORE INTO history_prune_ids(server_id, seen_at)"
                 " VALUES (?, ?)",
-                ((server_id, seen_at) for server_id, seen_at in batch))
+                batch)
+            thinned_total += len(batch)
             batch = []
 
-    threshold = float(player_gap_seconds)
-    for server_id, seen_at in rows:
+    def flush_updates():
+        nonlocal update_batch
+        if update_batch:
+            con.executemany(
+                "UPDATE server_history SET players_online=?"
+                " WHERE server_id=? AND seen_at=?",
+                update_batch)
+            update_batch = []
+
+    def finalize_anchor():
+        nonlocal pending, anchor_seen, anchor_players, last_was_deleted
+        if current_server is None:
+            return
+        if pending:
+            measured = [value for _seen, value in pending
+                        if value is not None]
+            if measured:
+                samples = ([anchor_players]
+                           if anchor_players is not None else []) + measured
+                average = (sum(samples) + len(samples) // 2) // len(samples)
+                if anchor_players != average:
+                    update_batch.append((average, current_server, anchor_seen))
+            batch.extend((current_server, seen) for seen, _value in pending)
+            pending = []
+        last_was_deleted = False
+
+    base_gap = float(player_gap_seconds)
+    for server_id, seen_at, players_online in rows:
         if server_id != current_server:
-            # Keep the newest point of the previous server even when it
-            # falls inside the spacing window.
-            if last_was_deleted and pending:
-                pending.pop()
-            flush_pending()
-            flush_batch()
+            if current_server is not None:
+                if last_was_deleted and pending:
+                    pending.pop()
+                finalize_anchor()
+                flush_batch()
+                flush_updates()
             current_server = server_id
             last_kept = float(seen_at or 0)
+            anchor_seen = seen_at
+            anchor_players = players_online
+            pending = []
             last_was_deleted = False
             continue
-        gap = float(seen_at or 0) - last_kept
+        seen = float(seen_at or 0)
+        gap = seen - last_kept
+        threshold = activity_thinning_gap(now - seen, base_gap)
         if gap >= threshold:
-            flush_pending()
-            last_kept = float(seen_at or 0)
-            last_was_deleted = False
+            finalize_anchor()
+            last_kept = seen
+            anchor_seen = seen_at
+            anchor_players = players_online
         else:
-            pending.append((server_id, seen_at))
+            pending.append((seen_at, players_online))
             last_was_deleted = True
 
-    if last_was_deleted and pending:
-        pending.pop()
-    flush_pending()
+    if current_server is not None:
+        if last_was_deleted and pending:
+            pending.pop()
+        finalize_anchor()
     flush_batch()
+    flush_updates()
     rows.close()
 
     con.execute(
@@ -840,14 +875,12 @@ def prune_activity(con: sqlite3.Connection, max_age_seconds=HISTORY_RETENTION_SE
         " SELECT 1 FROM history_prune_ids p"
         " WHERE p.server_id=server_history.server_id"
         "   AND p.seen_at=server_history.seen_at)")
-    thinned = int(con.execute(
-        "SELECT COUNT(*) FROM history_prune_ids").fetchone()[0] or 0)
     con.execute("DROP TABLE IF EXISTS temp.history_prune_ids")
-    if thinned:
+    if thinned_total:
         clean_unsynced_history(con)
         clean_history_changes(con)
     prune_history_changes(con)
-    return {"removed_old": removed_old, "thinned": thinned}
+    return {"removed_old": removed_old, "thinned": thinned_total}
 
 
 def name_list(value) -> list[str]:

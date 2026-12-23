@@ -127,10 +127,11 @@ The result table has a CRACKED column. The status ping seeds a likely verdict fo
   players online, max players, and the sampled roster). The roster is one
   compact name blob per sighting rather than one row per player per scan,
   because the same names repeat across sightings and the sample is often
-  partial. This is what the viewers graph. Sightings older than 4 days are
-  pruned automatically, keeping each server's first and newest sighting so
-  last-seen dates and rescan tiers keep working; the real discovery date
-  lives in the durable `server_first_seen` side table and never expires.
+  partial. This is what the viewers graph. Older sightings are progressively
+  thinned by age and averaged, never deleted; each server's first and newest
+  sighting are kept so last-seen dates and rescan tiers keep working; the
+  real discovery date lives in the durable `server_first_seen` side table and
+  never expires.
   If a server is marked offline and later returns with a different MOTD, its
   discovery date is reset to that return time. The ever-seen name list
   (`players_ever`) is kept forever. Sync sends the derived first/last
@@ -308,7 +309,7 @@ creation, create it with CPython first.
     python mcscan.py --download-db           # replace local servers + notes DBs from the shared DB
     python mcscan.py --vacuum-db             # compact the local servers.db
     python mcscan.py --dedupe                # merge same-host duplicate ports, then compact
-    python mcscan.py --prune-activity        # drop >4-day sightings and thin dense points
+    python mcscan.py --prune-activity        # thin old activity data by age
     python mcscan.py --scan 1.0.0.0/8 AS13335  # scan, print hits live, then sync
     python mcscan.py --export out.csv        # dump the full local DB as CSV
     python mcscan.py --continuous            # shared work queue (needs netdb.json)
@@ -876,7 +877,7 @@ shows its exact count. Data before 2026-12-02 is omitted because earlier
 **Per hour** to switch the same data to hourly bars (the most recent 14
 days, zero-filled); hovering shows the Eastern hour and count. It
 uses the same durable `first_seen` value as the table, so discovery counts
-stay accurate even after the four-day activity history is pruned.
+stay accurate even after old activity history is thinned.
 
 The **Online / hour** tab graphs the shared server's hourly snapshots of
 how many known servers were marked online and the total server count. The
@@ -1058,31 +1059,32 @@ Empty `players_now` and `players_ever` lists are stored as `NULL`.
 Both local and shared databases have one history table: `server_history`
 (one row per sighting, including its roster blob). `server_ids` maps each
 `ip_port` to its id once. `server_first_seen` keeps the real discovery time
-permanently, independent of the 4-day activity window.
+permanently, independent of activity-history thinning.
 `server_online_history` stores the shared server's hourly online/total server
 counts for the viewer graph, and `server_version_history` stores the
 normalized version distribution recorded with each hourly sample (top groups
-plus `Other`) for the version history graph. Only the last 4 days are
-retained, except each
-server's first and newest sighting (for last-seen dates and fallback
-first-seen values); the ever-seen names stay on
-`server_state.players_ever`. If a server was marked offline and comes back
-with a different MOTD, its `server_first_seen` value is replaced with the
-return time.
-`mcscan.py --prune-activity` removes the >4-day rows and also thins points
-that are closer than 5 minutes (for every server, including empty/offline
-ones, so short empty periods do not lose 5-minute history), then vacuums
-the file. The same prune
+plus `Other`) for the version history graph. Activity history is never
+deleted by age; each server's first and newest sighting are kept, and the
+ever-seen names stay on `server_state.players_ever`. If a server was marked
+offline and comes back with a different MOTD, its `server_first_seen` value
+is replaced with the return time.
+`mcscan.py --prune-activity` thins activity history by age without deleting
+old data: recent points keep at least 5-minute spacing, then 15-minute
+spacing after 3 hours, 30-minute spacing after 2 days, 1-hour spacing after
+4 days, and 3-hour spacing after a week. When measurements in a period are
+collapsed, their `players_online` values are averaged into the retained
+point (including for empty/offline servers, so short empty periods do not
+lose resolution). The prune then vacuums the file. It
 also deletes hosting-provider placeholder rows (for example craftserve's
 "Server not found", "AntyBot! Verify yourself", and "Pay for the server"
 pages, and "Unknown Server / use the server domain" responses), and those
 responses are rejected on ingest so they are not re-added. The shared
-server applies the same policy to uploads: it drops sightings older than
-4 days and rejects new points that would be denser than 5 minutes, so
-old or overly detailed history cannot be reintroduced by client syncs.
+server applies the same policy: it accepts old history and rejects new points
+that would be denser than the age-appropriate spacing, so overly detailed
+history cannot be reintroduced by client syncs.
 The viewer JSON
 is capped at 5000 sighting points and 20000 player events; storage keeps
-only the retained rows. Pending uploads live in the small
+only the thinned history rows. Pending uploads live in the small
 `server_history_unsynced` side table rather than in a per-row flag, so the
 queue shrinks back to empty after a sync; a partial
 `idx_server_history_players_time` index serves the User Log. Obsolete
@@ -1110,9 +1112,9 @@ upload separate player events have them folded into the roster blob on the
 matching sighting until they are upgraded.
 
 After merging, a client applies the server's maintenance rules locally:
-the same-host port-dedupe, 4-day retention, and 5-minute activity
-thinning, then vacuums when rows were removed. The shared server deletes
-merged duplicate ports and rejects over-dense history, so an upsert-only
+the same-host port-dedupe and age-based activity thinning/averaging, then
+vacuums when rows were removed. The shared server deletes merged duplicate
+ports and rejects over-dense history, so an upsert-only
 client would otherwise keep dead rows and local high-resolution points
 forever: the file grows with dead rows and free pages, rescan tiers keep
 treating stale ports as overdue, and the local DB stays larger than the

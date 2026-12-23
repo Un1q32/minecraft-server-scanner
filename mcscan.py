@@ -38,8 +38,8 @@ separated -- e.g. "1.0.0.0/8, AS13335, mc.example.com".
   mcscan.py --rescan IP:PORT ...    re-ping those servers, update local DB
   mcscan.py --scan 1.0.0.0/8 ...    scan, print hits live, then sync
   mcscan.py --export out.csv        dump the full local DB to CSV
-  mcscan.py --prune-activity        drop >4-day sightings, thin dense points,
-                                    then VACUUM to reclaim space
+  mcscan.py --prune-activity        thin old activity data by age, then
+                                    VACUUM to reclaim space
   mcscan.py --continuous            shared work-queue continuous scan
   mcscan.py --continuous --ramdb    same, but keep findings in memory and
                                     upload them each sync (no local DB writes)
@@ -366,9 +366,9 @@ def cmd_sync(upload_only=False):
     try:
         removed = scanner.prune_old_history()
         if removed:
-            print(f"pruned {removed} old sighting(s) beyond the 4-day window")
+            print(f"thinned {removed} activity sighting(s)")
     except Exception as exc:
-        print(f"warning: could not prune old history: {exc}")
+        print(f"warning: could not thin activity history: {exc}")
     return 0
 
 
@@ -1251,9 +1251,8 @@ def main(argv=None):
     parser.add_argument(
         "--prune-activity", "--prune-history", dest="prune_activity",
         action="store_true",
-        help="delete sightings older than 4 days and thin remaining points "
-             "closer than 5 minutes, then VACUUM to reclaim space; "
-             "players_ever is kept")
+        help="thin activity sightings by age (5m/15m/30m/1h/3h), "
+             "then VACUUM to reclaim space; players_ever is kept")
     parser.add_argument(
         "--scan", nargs="+", metavar="TARGET", dest="targets",
         help="scan targets (same syntax as the GUI box): IPs, CIDRs, "

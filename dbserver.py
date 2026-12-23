@@ -1944,8 +1944,8 @@ class ZstdSnapshotWriter:
                 try:
                     removed = prune_database_history(self.db_path)
                     if removed:
-                        print(f"web db snapshot: pruned {removed} old "
-                              f"sighting(s)", flush=True)
+                        print(f"web db snapshot: thinned {removed} "
+                              f"activity sighting(s)", flush=True)
                 except Exception as exc:
                     print(f"web db snapshot: history prune failed: {exc}",
                           file=sys.stderr, flush=True)
@@ -1982,7 +1982,7 @@ _history_prune_lock = threading.Lock()
 
 
 def prune_database_history(db_path, force=False):
-    """Drop sighting history beyond the 4-day retention window.
+    """Thin activity history by age without deleting old sightings.
 
     Each server's first and newest sighting are kept so first/last-seen
     dates and the daily discovery graph survive.  Seen names live on
@@ -2000,13 +2000,8 @@ def prune_database_history(db_path, force=False):
         with _db_lock:
             con = db_connect(db_path)
             try:
-                if _last_history_prune == 0.0:
-                    # One-time cleanup of legacy high-resolution rows.
-                    stats = db_format.prune_activity(con)
-                    removed = (int(stats.get("removed_old", 0))
-                               + int(stats.get("thinned", 0)))
-                else:
-                    removed = db_format.prune_history(con)
+                stats = db_format.prune_activity(con)
+                removed = int(stats.get("thinned", 0))
                 db_format.prune_history_changes(
                     con, _history_change_retention_seconds)
                 con.commit()
@@ -2945,10 +2940,9 @@ class Handler(BaseHTTPRequestHandler):
             limit = max(1, min(limit, MAX_HISTORY_PER_RESPONSE))
             download = bool(payload.get("download", True))
             now = _utcnow()
-            cutoff = now - db_format.HISTORY_RETENTION_SECONDS
             history_by_key = {}
             for raw_row in history_in:
-                row = sanitize_history_row(raw_row, now, cutoff)
+                row = sanitize_history_row(raw_row, now)
                 if row is None:
                     continue
                 key = (row["ip_port"], row["seen_at"])
@@ -2967,7 +2961,7 @@ class Handler(BaseHTTPRequestHandler):
             # into the roster blob on the matching sighting.
             player_groups = {}
             for raw_row in players_in:
-                row = sanitize_player_event(raw_row, now, cutoff)
+                row = sanitize_player_event(raw_row, now)
                 if row is not None:
                     player_groups.setdefault(
                         (row["ip_port"], row["seen_at"]), []).append(
@@ -3006,7 +3000,7 @@ class Handler(BaseHTTPRequestHandler):
                             " VALUES (?, ?, ?, ?, ?)",
                             (server_id, seen_at, online, maximum, players))
                         if cur.rowcount:
-                            gap = db_format.ACTIVITY_GAP_SECONDS
+                            gap = db_format.activity_thinning_gap(now - seen_at)
                             near = con.execute(
                                 "SELECT 1 FROM server_history"
                                 " WHERE server_id=? AND seen_at > ?"
@@ -3048,13 +3042,12 @@ class Handler(BaseHTTPRequestHandler):
                         merged = db_format.merge_player_blobs(
                             row[0] if row else None, names)
                         if row is None:
+                            gap = db_format.activity_thinning_gap(now - seen_at)
                             near = con.execute(
                                 "SELECT 1 FROM server_history"
                                 " WHERE server_id=? AND seen_at > ?"
                                 " AND seen_at < ? LIMIT 1",
-                                (server_id,
-                                 seen_at - db_format.ACTIVITY_PLAYER_GAP_SECONDS,
-                                 seen_at + db_format.ACTIVITY_PLAYER_GAP_SECONDS)
+                                (server_id, seen_at - gap, seen_at + gap)
                             ).fetchone()
                             if near is not None:
                                 rejected_players += 1
@@ -3298,7 +3291,7 @@ def main(argv=None):
     try:
         removed = prune_database_history(os.path.abspath(args.db), force=True)
         if removed:
-            print(f"startup history prune: {removed} old sighting(s)",
+            print(f"startup activity thinning: {removed} sighting(s) thinned",
                   flush=True)
     except Exception as exc:
         print(f"startup history prune failed: {exc}", file=sys.stderr,
