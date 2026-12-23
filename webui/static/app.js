@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "37";
+const ASSET_VERSION = "38";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -2662,13 +2662,10 @@ function drawVersionHistoryChart() {
   const visible = data.samples.filter(
     (sample) => sample.t >= t0 && sample.t <= t1,
   );
-  let maxTotal = 1;
-  for (const sample of (visible.length ? visible : data.samples)) {
-    maxTotal = Math.max(maxTotal, sample.total);
-  }
-  const { bottom: valueMin, top: valueMax, steps } =
-    niceRange(0, maxTotal);
-  const valueSpan = Math.max(1, valueMax - valueMin);
+  const valueMin = 0;
+  const valueMax = 100;
+  const steps = 4;
+  const valueSpan = valueMax - valueMin;
   const mid = "rgba(128,128,128,0.4)";
 
   ctx.font = "11px ui-monospace, monospace";
@@ -2685,7 +2682,7 @@ function drawVersionHistoryChart() {
     ctx.globalAlpha = 0.75;
     ctx.fillStyle = text;
     ctx.textAlign = "right";
-    ctx.fillText(Math.round(value).toLocaleString(), left - 5, y);
+    ctx.fillText(`${Math.round(value)}%`, left - 5, y);
   }
   ctx.globalAlpha = 1;
 
@@ -2712,9 +2709,12 @@ function drawVersionHistoryChart() {
     : [];
   const cumulative = drawSamples.map((sample) => {
     const out = new Array(data.categories.length + 1).fill(0);
+    const denominator = Math.max(1, sample.total);
     for (let i = 0; i < data.categories.length; i += 1) {
-      out[i + 1] = out[i] + (sample.counts[i] || 0);
+      out[i + 1] = out[i] +
+        ((sample.counts[i] || 0) / denominator) * 100;
     }
+    out[out.length - 1] = 100;
     return out;
   });
 
@@ -2836,9 +2836,7 @@ function showVersionHistoryTip(index, clientX, clientY) {
     return;
   }
   const sample = versionHistoryGeom.visible[index];
-  const lines = [
-    `${chartTime(sample.t)} — ${sample.total.toLocaleString()} online`,
-  ];
+  const lines = [chartTime(sample.t)];
   for (let i = 0; i < versionHistoryGeom.categories.length; i += 1) {
     const count = sample.counts[i] || 0;
     if (!count) {
