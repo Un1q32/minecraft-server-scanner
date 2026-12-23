@@ -271,12 +271,6 @@ body.resizing * {
   margin-bottom: 4px;
 }
 
-.chartHelp {
-  flex: 1 1 auto;
-  font-size: 10px;
-  opacity: 0.45;
-}
-
 .historyTools button {
   flex: 0 0 auto;
   padding: 1px 5px;
