@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "53";
+const ASSET_VERSION = "54";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -2010,7 +2010,7 @@ function loadOnline(prefix = "") {
     return;
   }
   const latest = points[points.length - 1];
-  setStatus(`${prefix}latest ${latest.online.toLocaleString()} / ` +
+  setStatus(`${prefix}${latest.online.toLocaleString()} / ` +
             `${latest.total.toLocaleString()} online | ` +
             `${chartTime(points[0].t)} – ${chartTime(latest.t)}`);
 }
