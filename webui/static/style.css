@@ -264,17 +264,13 @@ body.resizing * {
   border-bottom: 1px solid var(--border);
 }
 
-.historyTools {
+.chartTitleRow {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-bottom: 4px;
-}
-
-.historyTools button {
-  flex: 0 0 auto;
-  padding: 1px 5px;
-  font-size: 10px;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  margin: 0 0 4px;
 }
 
 .chartTitle {
@@ -283,6 +279,11 @@ body.resizing * {
   font-weight: bold;
   letter-spacing: 1px;
   opacity: 0.65;
+}
+
+.chartTitleRow .chartTitle {
+  margin: 0;
+  min-width: 0;
 }
 
 .historyChart {
@@ -294,7 +295,8 @@ body.resizing * {
   cursor: grabbing;
 }
 
-.chartTitle + .historyChart {
+.chartTitle + .historyChart,
+.chartTitleRow + .historyChart {
   margin-bottom: 8px;
 }
 

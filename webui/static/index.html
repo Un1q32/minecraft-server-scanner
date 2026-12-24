@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MC Server DB</title>
-  <link rel="stylesheet" href="style.css?v=39">
+  <link rel="stylesheet" href="style.css?v=40">
 </head>
 <body>
   <header class="toolbar">
@@ -44,10 +44,10 @@
 
     <aside class="detailPane">
       <div id="history" class="history" hidden>
-        <div class="historyTools">
-          <button id="resetZoomBtn" type="button" hidden>Show all</button>
+        <div class="chartTitleRow">
+          <div id="serverTitle" class="chartTitle">SIGHTINGS</div>
+          <button id="resetZoomBtn" class="zoomReset" type="button" hidden>Show all</button>
         </div>
-        <div id="serverTitle" class="chartTitle">SIGHTINGS</div>
         <canvas id="serverChart" class="historyChart"></canvas>
         <div id="playerTitle" class="chartTitle" hidden>PLAYER ACTIVITY</div>
         <canvas id="playerChart" class="historyChart" hidden></canvas>
