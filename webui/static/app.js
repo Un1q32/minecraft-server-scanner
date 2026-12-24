@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "51";
+const ASSET_VERSION = "52";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -1226,8 +1226,7 @@ function renderHistory() {
     serverTitle.hidden = false;
     serverChart.hidden = false;
     const peak = peakPlayers(points);
-    serverTitle.textContent = `SIGHTINGS ${points.length} • PEAK ${peak}` +
-                              (chartZoomed ? " • ZOOMED" : "");
+    serverTitle.textContent = `SIGHTINGS ${points.length} • PEAK ${peak}`;
     drawServerChart(points);
   } else {
     serverTitle.hidden = true;
@@ -1238,8 +1237,7 @@ function renderHistory() {
   if (players.length) {
     playerTitle.hidden = false;
     playerChart.hidden = false;
-    playerTitle.textContent = `PLAYER ACTIVITY • ${players.length} SEEN` +
-                              (chartZoomed ? " • ZOOMED" : "");
+    playerTitle.textContent = `PLAYER ACTIVITY • ${players.length} SEEN`;
     drawPlayerChart(players);
   } else {
     playerTitle.hidden = true;
@@ -1926,8 +1924,7 @@ function drawOnlineChart() {
     onlineResetZoom.hidden = !onlineRange.zoomed;
   }
   if (onlineTitle) {
-    onlineTitle.textContent = "SERVERS ONLINE PER HOUR" +
-      (onlineRange.zoomed ? " • ZOOMED" : "");
+    onlineTitle.textContent = "SERVERS ONLINE PER HOUR";
   }
   const full = onlineFullRange();
   const [t0, t1] = currentViewRange(onlineRange, full);
@@ -2669,8 +2666,7 @@ function versionHistoryPan(dx, width, left, right) {
 
 function drawVersionHistoryChart() {
   if (versionsTitle) {
-    versionsTitle.textContent = "MINECRAFT VERSION HISTORY" +
-      (versionHistoryRange.zoomed ? " • ZOOMED" : "");
+    versionsTitle.textContent = "MINECRAFT VERSION HISTORY";
   }
   const data = versionHistoryData;
   if (!data || !data.samples.length || !data.categories.length) {
