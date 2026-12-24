@@ -6658,11 +6658,13 @@ def _op_finder_ids(protocol):
     return None
 
 
-def _op_list_mentions_username(text, username):
-    """True when a /list response names the probe account."""
-    if not text or not username:
+def _op_whisper_acknowledged(text, token):
+    """True when a self-/w probe response echoes its unique nonce."""
+    if not text or not token:
         return False
-    pattern = r"(?<![A-Za-z0-9_])" + re.escape(str(username)) + r"(?![A-Za-z0-9_])"
+    if _op_looks_like_auth_plugin_message(text):
+        return False
+    pattern = r"(?<![A-Za-z0-9_])" + re.escape(str(token)) + r"(?![A-Za-z0-9_])"
     return re.search(pattern, text, re.IGNORECASE) is not None
 
 
@@ -6842,6 +6844,7 @@ def _op_probe(host, port, username, protocol, proxy=None, commands=None,
         auth_passed = not check_auth
         auth_requested = False
         auth_deadline = None
+        auth_token = ""
         pending_permission_level = None
         last_play_chat = ""
 
@@ -6893,15 +6896,16 @@ def _op_probe(host, port, username, protocol, proxy=None, commands=None,
                     detail = f" (server said: {display_text(last_play_chat, 160)})"
                 return {
                     "outcome": "auth_plugin",
-                    "message": (f"Auth plugin detected: /list did not "
-                                f"list {username}{detail}"),
+                    "message": ("Auth plugin detected: self-whisper probe "
+                                f"got no confirmation{detail}"),
                 }
             if now > deadline:
                 if state == "play" and player_id is not None:
                     if check_auth and not auth_passed:
                         return {
                             "outcome": "auth_plugin",
-                            "message": f"Auth plugin detected: /list did not list {username}",
+                            "message": ("Auth plugin detected: self-whisper "
+                                        "probe got no confirmation"),
                         }
                     if want_coords:
                         return {"outcome": "error",
@@ -6912,7 +6916,7 @@ def _op_probe(host, port, username, protocol, proxy=None, commands=None,
                         "message": "Timed out while checking permissions"}
             if play_deadline is not None and now > play_deadline:
                 if check_auth and not auth_passed:
-                    # Wait for the /list auth check to resolve first.
+                    # Wait for the self-whisper auth check to resolve first.
                     pass
                 elif want_coords:
                     return {"outcome": "error",
@@ -6928,6 +6932,10 @@ def _op_probe(host, port, username, protocol, proxy=None, commands=None,
             if check_auth and not auth_passed and auth_requested:
                 recv_timeout = max(
                     0.05, min(recv_timeout, auth_deadline - now))
+            elif (play_deadline is not None and state == "play"
+                    and player_id is not None):
+                recv_timeout = max(
+                    0.05, min(recv_timeout, play_deadline - now))
             sock.settimeout(recv_timeout)
             try:
                 packet_id, buf, pos = _op_recv(
@@ -6940,8 +6948,8 @@ def _op_probe(host, port, username, protocol, proxy=None, commands=None,
                             detail = f" (server said: {display_text(last_play_chat, 160)})"
                         return {
                             "outcome": "auth_plugin",
-                            "message": (f"Auth plugin detected: /list did not "
-                                        f"list {username}{detail}"),
+                            "message": ("Auth plugin detected: self-whisper "
+                                        f"probe got no confirmation{detail}"),
                         }
                     if want_coords:
                         return {"outcome": "error",
@@ -7075,10 +7083,14 @@ def _op_probe(host, port, username, protocol, proxy=None, commands=None,
                         player_id = None
                     if check_auth and not auth_requested:
                         # Op Finder logs in before any auth plugin login.
-                        # Run /list and require the response to name this
-                        # account; auth plugins block commands until login.
+                        # Whisper ourselves a unique nonce and require it to
+                        # come back.  Vanilla and most chat plugins deliver
+                        # self-whispers; auth plugins block commands until
+                        # login, giving silence or a login prompt instead.
+                        auth_token = "hi" + secrets.token_hex(4)
                         body = (varint_encode(ids["play_chat_command"])
-                                + write_string("list"))
+                                + write_string(
+                                    f"w {username} {auth_token}"))
                         _op_send(sock, body, compression_threshold)
                         auth_requested = True
                         auth_deadline = (
@@ -7092,8 +7104,7 @@ def _op_probe(host, port, username, protocol, proxy=None, commands=None,
                     continue
                 if packet_id == ids["play_system_chat"]:
                     text = parse_network_component_reason(buf, pos)
-                    if (check_auth and auth_requested and not auth_passed
-                            and text):
+                    if check_auth and not auth_passed and text:
                         last_play_chat = text
                         if _op_looks_like_auth_plugin_message(text):
                             return {
@@ -7101,7 +7112,8 @@ def _op_probe(host, port, username, protocol, proxy=None, commands=None,
                                 "message": (f"Auth plugin detected: "
                                             f"{display_text(text, 200)}"),
                             }
-                        if _op_list_mentions_username(text, username):
+                        if (auth_requested and
+                                _op_whisper_acknowledged(text, auth_token)):
                             auth_passed = True
                             if play_deadline is not None:
                                 play_deadline = max(
