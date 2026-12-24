@@ -1271,7 +1271,7 @@ std::string online_history_text() {
 // the viewer can draw a stacked history graph without a huge per-label JSON
 // payload.  The most recent 20,000 hourly buckets are returned.
 std::string version_history_text() {
-    constexpr int kTopLabels = 14;          // 14 labels + Other = 15 series
+    constexpr int kTopLabels = 9;           // 9 labels + Other = 10 series
     constexpr int kSampleLimit = 20000;
     std::string out = "{\"categories\":[";
     if (!g_db || !table_exists("server_version_history")) {

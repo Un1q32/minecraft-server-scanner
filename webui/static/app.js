@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "43";
+const ASSET_VERSION = "44";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },

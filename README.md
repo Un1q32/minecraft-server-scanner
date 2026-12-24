@@ -889,8 +889,8 @@ shared server that records them (for example with
 `mcscan.py --download-db`).
 
 The **Versions** tab has two sub-tabs. **Graph** shows the shared server's
-hourly version distribution as a percentage line chart (up to the top 14
-version labels plus `Other`) and may be up to an hour stale because the DB
+hourly version distribution as a percentage line chart (up to the top 9
+version labels plus `Other`, 10 series total) and may be up to an hour stale because the DB
 server records one snapshot per hour; it has the same wheel zoom, drag pan,
 double-click/**Show all** controls as the player-activity charts. **Pie**
 shows the current live distribution among online servers. Both views strip
