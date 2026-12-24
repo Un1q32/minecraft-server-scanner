@@ -1022,7 +1022,9 @@ std::string number_json(double value) {
 }
 
 // JSON sighting/player history for one server.  Missing tables (older or
-// shared databases) simply produce empty arrays.
+// shared databases) simply produce empty arrays.  Rows without a recorded
+// player count are not sighting samples and are omitted from ``points``
+// (their player rosters still contribute to ``players``).
 std::string history_text(const std::string &ip) {
     const long long point_limit = 5000;
     const long long event_limit = 20000;
@@ -1037,11 +1039,13 @@ std::string history_text(const std::string &ip) {
               "  SELECT h.seen_at, h.players_online, h.max_players"
               "  FROM server_history h"
               "  JOIN server_ids i ON i.server_id=h.server_id"
-              "  WHERE i.ip_port=? ORDER BY h.seen_at DESC LIMIT ?"
+              "  WHERE i.ip_port=? AND h.players_online IS NOT NULL"
+              "  ORDER BY h.seen_at DESC LIMIT ?"
               ") ORDER BY seen_at ASC"
             : "SELECT seen_at, players_online, max_players FROM ("
               "  SELECT seen_at, players_online, max_players FROM server_history"
-              "  WHERE ip_port=? ORDER BY seen_at DESC LIMIT ?"
+              "  WHERE ip_port=? AND players_online IS NOT NULL"
+              "  ORDER BY seen_at DESC LIMIT ?"
               ") ORDER BY seen_at ASC";
         if (sqlite3_prepare_v2(g_db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
             sqlite3_bind_text(stmt, 1, ip.c_str(), -1, SQLITE_TRANSIENT);
@@ -1066,39 +1070,6 @@ std::string history_text(const std::string &ip) {
                     out += std::to_string(sqlite3_column_int64(stmt, 2));
                 }
                 out += '}';
-            }
-        }
-        sqlite3_finalize(stmt);
-    }
-
-    if (first) {
-        // Older databases have no history tables yet.  They still know
-        // first/last seen, so show those two sightings instead of claiming
-        // the server was never seen.  Counts are unknown.
-        sqlite3_stmt *stmt = nullptr;
-        const char *sql =
-            "SELECT first_seen, last_seen FROM servers WHERE ip_port=? LIMIT 1";
-        if (sqlite3_prepare_v2(g_db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-            sqlite3_bind_text(stmt, 1, ip.c_str(), -1, SQLITE_TRANSIENT);
-            if (sqlite3_step(stmt) == SQLITE_ROW) {
-                double first_seen = sqlite3_column_double(stmt, 0);
-                double last_seen = sqlite3_column_double(stmt, 1);
-                auto add_point = [&](double t) {
-                    if (t <= 0.0) {
-                        return;
-                    }
-                    if (!first) {
-                        out += ',';
-                    }
-                    first = false;
-                    out += "{\"t\":";
-                    out += number_json(t);
-                    out += ",\"p\":null,\"m\":null}";
-                };
-                add_point(first_seen);
-                if (last_seen > first_seen) {
-                    add_point(last_seen);
-                }
             }
         }
         sqlite3_finalize(stmt);

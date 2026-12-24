@@ -721,9 +721,11 @@ Python, dbviewer, or web toolbar to include them; the Fabric mod has a
 **Status** filter that defaults to **Online** (choose **All** or
 **Offline** to see the rest). The STATUS column is hidden while offline
 rows are hidden, because every visible row is then online. Selecting a row draws its sighting
-history above the detail text: a player-count line with a tick for every
-time the server was seen, then one row per player showing when that player
-was sampled online. The initial window is the most recent 48 hours of data.
+history above the detail text: a shaded player-count line scaled from
+zero with a hover guide and orange marker on the closest sample, then one
+row per player showing when that player was sampled online. Sightings
+without a recorded player count are not chart samples and are omitted.
+The initial window is the most recent 48 hours of data.
 Scroll the graph to zoom, drag to pan, and double-click (or **Show all**) to
 see the full range. Points are local 12-hour time; storage stays UTC epoch.
 The detail pane also shows the server's

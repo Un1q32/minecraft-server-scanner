@@ -479,17 +479,21 @@ pub fn history_json(servers_path: &str, ip: &str) -> String {
     if let Ok(con) = open_read_only(servers_path) {
         let history_server_id =
             table_has_column(&con, "server_history", "server_id");
+        // Rows without a recorded player count are not sighting samples;
+        // their player rosters still feed the activity rows below.
         let point_sql = if history_server_id {
             "SELECT seen_at, players_online, max_players FROM (\
                SELECT h.seen_at, h.players_online, h.max_players \
                FROM server_history h \
                JOIN server_ids i ON i.server_id=h.server_id \
-               WHERE i.ip_port=? ORDER BY h.seen_at DESC LIMIT ?\
+               WHERE i.ip_port=? AND h.players_online IS NOT NULL \
+               ORDER BY h.seen_at DESC LIMIT ?\
              ) ORDER BY seen_at ASC"
         } else {
             "SELECT seen_at, players_online, max_players FROM (\
                SELECT seen_at, players_online, max_players FROM server_history \
-               WHERE ip_port=? ORDER BY seen_at DESC LIMIT ?\
+               WHERE ip_port=? AND players_online IS NOT NULL \
+               ORDER BY seen_at DESC LIMIT ?\
              ) ORDER BY seen_at ASC"
         };
         if let Ok(mut stmt) = con.prepare(point_sql) {
@@ -504,31 +508,6 @@ pub fn history_json(servers_path: &str, ip: &str) -> String {
                 },
             ) {
                 points = rows.flatten().collect();
-            }
-        }
-        if points.is_empty() {
-            // Older databases have no history tables yet.  They still know
-            // first/last seen, so show those two sightings instead of
-            // claiming the server was never seen.  Counts are unknown.
-            if let Ok((first_seen, last_seen)) = con.query_row(
-                "SELECT first_seen, last_seen FROM servers WHERE ip_port=? \
-                 LIMIT 1",
-                [ip],
-                |r| {
-                    Ok((r.get::<_, f64>(0).unwrap_or(0.0),
-                        r.get::<_, f64>(1).unwrap_or(0.0)))
-                },
-            ) {
-                if first_seen > 0.0 {
-                    points.push(serde_json::json!({
-                        "t": first_seen, "p": null, "m": null,
-                    }));
-                }
-                if last_seen > first_seen {
-                    points.push(serde_json::json!({
-                        "t": last_seen, "p": null, "m": null,
-                    }));
-                }
             }
         }
         if let Ok(mut stmt) = con.prepare(if history_server_id {
@@ -791,14 +770,16 @@ mod tests {
         let json: serde_json::Value =
             serde_json::from_str(&history_json(path.to_str().unwrap(), "1.2.3.4:25565"))
                 .unwrap();
-        assert_eq!(json["points"].as_array().unwrap().len(), 2);
-        assert_eq!(json["points"][1]["p"], serde_json::Value::Null);
+        // The NULL-count row is not a sighting sample, but its roster still
+        // contributes to player activity.
+        assert_eq!(json["points"].as_array().unwrap().len(), 1);
+        assert_eq!(json["points"][0]["p"], 2);
         assert_eq!(json["players"].as_array().unwrap().len(), 2);
         assert_eq!(json["players"][0]["name"], "alice");
         assert_eq!(json["players"][0]["times"].as_array().unwrap().len(), 2);
         assert_eq!(json["players"][1]["name"], "bob");
 
-        // Databases without history tables fall back to first/last seen.
+        // Databases without history tables have no sighting samples.
         let legacy = dir.join("legacy.db");
         let con = Connection::open(&legacy).unwrap();
         con.execute(
@@ -815,9 +796,7 @@ mod tests {
         let json: serde_json::Value =
             serde_json::from_str(&history_json(legacy.to_str().unwrap(), "1.2.3.4:25565"))
                 .unwrap();
-        assert_eq!(json["points"].as_array().unwrap().len(), 2);
-        assert_eq!(json["points"][0]["t"], 100.0);
-        assert_eq!(json["points"][0]["p"], serde_json::Value::Null);
+        assert_eq!(json["points"].as_array().unwrap().len(), 0);
 
         // A database without the tables and without the server stays empty.
         let empty = dir.join("empty.db");

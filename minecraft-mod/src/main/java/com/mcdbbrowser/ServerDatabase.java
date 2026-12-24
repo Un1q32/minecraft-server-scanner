@@ -493,11 +493,14 @@ public final class ServerDatabase {
 				throw new IllegalStateException("Server list not loaded");
 			}
 			List<HistoryPoint> points = new ArrayList<>();
+			// Rows without a recorded player count are not sighting samples;
+			// their rosters still feed player activity below.
 			try (PreparedStatement statement = connection.prepareStatement(
 					"SELECT seen_at, players_online, max_players FROM ("
 						+ " SELECT h.seen_at, h.players_online, h.max_players FROM server_history h"
 						+ " JOIN server_ids i ON i.server_id = h.server_id"
-						+ " WHERE i.ip_port = ? ORDER BY h.seen_at DESC LIMIT 5000"
+						+ " WHERE i.ip_port = ? AND h.players_online IS NOT NULL"
+						+ " ORDER BY h.seen_at DESC LIMIT 5000"
 						+ ") ORDER BY seen_at ASC")) {
 				statement.setString(1, hostAndPort);
 				try (ResultSet rs = statement.executeQuery()) {
@@ -509,28 +512,6 @@ public final class ServerDatabase {
 				}
 			} catch (SQLException e) {
 				throw new CompletionException(e);
-			}
-
-			if (points.isEmpty()) {
-				// Older databases still know the first/last sighting.
-				try (PreparedStatement statement = connection.prepareStatement(
-						"SELECT first_seen, last_seen FROM servers WHERE ip_port = ?")) {
-					statement.setString(1, hostAndPort);
-					try (ResultSet rs = statement.executeQuery()) {
-						if (rs.next()) {
-							double first = rs.getDouble(1);
-							double last = rs.getDouble(2);
-							if (first > 0) {
-								points.add(new HistoryPoint(first, null, null));
-							}
-							if (last > first) {
-								points.add(new HistoryPoint(last, null, null));
-							}
-						}
-					}
-				} catch (SQLException e) {
-					throw new CompletionException(e);
-				}
 			}
 
 			Map<String, List<Double>> byName = new LinkedHashMap<>();

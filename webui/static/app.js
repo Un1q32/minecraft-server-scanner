@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "44";
+const ASSET_VERSION = "51";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -138,6 +138,7 @@ let chartViewEnd = 0;
 let chartZoomed = false;
 let chartDrag = null;
 let chartRenderPending = false;
+let historyChartsPending = false;
 let currentView = "table";
 let dailyData = null;
 let dailyHourly = false;
@@ -815,154 +816,295 @@ function peakPlayers(points) {
   return Math.max(1, peak);
 }
 
-function drawServerChart(points) {
-  const { ctx, w, h, text } = chartSetup(serverChart, 150);
-  if (!points.length) {
-    serverGeom = null;
-    return;
+function appendLinePath(ctx, points) {
+  for (let i = 1; i < points.length; i += 1) {
+    ctx.lineTo(points[i].x, points[i].y);
   }
-  const left = 40;
-  const right = 8;
-  const top = 10;
-  const bottom = 22;
-  const pw = Math.max(1, w - left - right);
-  const ph = Math.max(1, h - top - bottom);
-  const [t0, t1] = currentChartRange();
+}
+
+function drawLineChart({
+  canvas, height, points, series, t0, t1, left, right, top, bottom,
+  color = CHART_COLORS[0], hover = -1, emptyText = "", noValueText = "",
+  zeroBased = false, scaleAll = false, targetSteps = 5, minTop = 0,
+  formatValue = (value) => Number.isInteger(value)
+    ? value.toLocaleString() : value.toFixed(1),
+}) {
+  const { ctx, w, h, text } = chartSetup(canvas, height);
   const span = Math.max(1, t1 - t0);
-  const globalPeak = peakPlayers(points);
-  let peak = 1;
-  let counted = 0;
-  let visible = 0;
-  for (const point of points) {
-    const t = Number(point.t) || 0;
-    if (t < t0 || t > t1) {
-      continue;
-    }
-    visible += 1;
-    if (point.p !== null && point.p !== undefined) {
-      peak = Math.max(peak, Number(point.p) || 0);
-      counted += 1;
+  const inputSeries = series || [{
+    points: points || [],
+    color,
+    fill: true,
+  }];
+  const normalized = inputSeries.map((entry) => ({
+    color: entry.color || color,
+    fill: entry.fill !== false,
+    points: (entry.points || []).slice().sort((a, b) => a.t - b.t),
+  }));
+  const timeSet = new Set();
+  for (const entry of normalized) {
+    for (const point of entry.points) {
+      timeSet.add(point.t);
     }
   }
-  if (!counted) {
-    for (const point of points) {
-      const t = Number(point.t) || 0;
-      if (t < t0 || t > t1) {
+  const allTimes = Array.from(timeSet).sort((a, b) => a - b);
+  const visibleTimes = allTimes.filter((t) => t >= t0 && t <= t1);
+
+  const numericAt = (value) => value !== null && value !== undefined &&
+    Number.isFinite(Number(value));
+  let scaleValues = [];
+  for (const entry of normalized) {
+    for (const point of entry.points) {
+      if (!numericAt(point.value)) {
         continue;
       }
-      if (point.m !== null && point.m !== undefined) {
-        peak = Math.max(peak, Number(point.m) || 0);
+      if (scaleAll || (point.t >= t0 && point.t <= t1)) {
+        scaleValues.push(Number(point.value) || 0);
       }
     }
   }
-  if (!counted) {
-    peak = Math.max(peak, globalPeak);
+  if (!scaleValues.length) {
+    for (const entry of normalized) {
+      for (const point of entry.points) {
+        if (numericAt(point.value)) {
+          scaleValues.push(Number(point.value) || 0);
+        }
+      }
+    }
   }
+  const hasValues = scaleValues.length > 0;
+  let minRaw;
+  let maxRaw;
+  if (hasValues) {
+    minRaw = zeroBased ? 0 : Math.min(...scaleValues);
+    maxRaw = Math.max(...scaleValues);
+    maxRaw = Math.max(maxRaw, minTop);
+  } else {
+    minRaw = 0;
+    maxRaw = 1;
+  }
+  const { bottom: valueMin, top: valueMax, steps } = hasValues
+    ? niceRange(minRaw, maxRaw, targetSteps)
+    : { bottom: 0, top: 1, steps: 1 };
+  const valueSpan = Math.max(1, valueMax - valueMin);
   const mid = "rgba(128,128,128,0.4)";
 
   ctx.font = "11px ui-monospace, monospace";
   ctx.textBaseline = "middle";
-  for (let g = 0; g <= 2; g += 1) {
-    const value = Math.round((peak * g) / 2);
-    const y = top + ph - (ph * g) / 2;
+  let maxLabelWidth = 0;
+  for (let g = 0; g <= steps; g += 1) {
+    const value = valueMin + (valueSpan * g) / steps;
+    maxLabelWidth = Math.max(
+      maxLabelWidth, ctx.measureText(formatValue(value)).width);
+  }
+  const plotLeft = Math.max(left, Math.ceil(maxLabelWidth) + 12);
+  const pw = Math.max(1, w - plotLeft - right);
+  const ph = Math.max(1, h - top - bottom);
+  for (let g = 0; g <= steps; g += 1) {
+    const value = valueMin + (valueSpan * g) / steps;
+    const y = top + ph - (ph * g) / steps;
     ctx.strokeStyle = mid;
     ctx.globalAlpha = g === 0 ? 0.8 : 0.45;
     ctx.beginPath();
-    ctx.moveTo(left, y + 0.5);
-    ctx.lineTo(left + pw, y + 0.5);
+    ctx.moveTo(plotLeft, y + 0.5);
+    ctx.lineTo(plotLeft + pw, y + 0.5);
     ctx.stroke();
     ctx.globalAlpha = 0.75;
     ctx.fillStyle = text;
     ctx.textAlign = "right";
-    ctx.fillText(String(value), left - 5, y);
+    ctx.fillText(formatValue(value), plotLeft - 5, y);
   }
   ctx.globalAlpha = 1;
 
-  const xAt = (point) => left + (((Number(point.t) || t0) - t0) / span) * pw;
+  const xAt = (t) => plotLeft + (((t - t0) / span) * pw);
+  const yAt = (value) => {
+    const ratio = (value - valueMin) / valueSpan;
+    return top + ph - Math.max(0, Math.min(1, ratio)) * ph;
+  };
+  const base = top + ph;
+  const rendered = normalized.map((entry) => {
+    const segments = [];
+    let current = [];
+    for (const point of entry.points) {
+      if (!numericAt(point.value)) {
+        if (current.length) {
+          segments.push(current);
+          current = [];
+        }
+        continue;
+      }
+      current.push({
+        x: xAt(point.t),
+        y: yAt(Number(point.value)),
+        point,
+      });
+    }
+    if (current.length) {
+      segments.push(current);
+    }
+    return { ...entry, segments };
+  });
 
   ctx.save();
   ctx.beginPath();
-  ctx.rect(left, top, pw, ph + 8);
+  ctx.rect(plotLeft, top, pw, ph);
   ctx.clip();
-
-  let drawing = false;
-  ctx.strokeStyle = CHART_COLORS[0];
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  for (const point of points) {
-    if (point.p === null || point.p === undefined) {
-      if (drawing) {
-        ctx.stroke();
-        drawing = false;
-        ctx.beginPath();
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  for (const entry of rendered) {
+    for (const segment of entry.segments) {
+      if (segment.length < 2) {
+        continue;
       }
-      continue;
+      if (entry.fill) {
+        ctx.beginPath();
+        ctx.moveTo(segment[0].x, base);
+        ctx.lineTo(segment[0].x, segment[0].y);
+        appendLinePath(ctx, segment);
+        ctx.lineTo(segment[segment.length - 1].x, base);
+        ctx.closePath();
+        ctx.fillStyle = entry.color;
+        ctx.globalAlpha = 0.15;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      ctx.beginPath();
+      ctx.moveTo(segment[0].x, segment[0].y);
+      appendLinePath(ctx, segment);
+      ctx.strokeStyle = entry.color;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
     }
-    const x = xAt(point);
-    const y = top + ph - Math.min(1, (Number(point.p) || 0) / peak) * ph;
-    if (!drawing) {
-      ctx.moveTo(x, y);
-      drawing = true;
-    } else {
-      ctx.lineTo(x, y);
-    }
   }
-  if (drawing) {
-    ctx.stroke();
-  }
-
-  // Every sighting is a dot and a tick.  Drawing all of them matters when
-  // zoomed in: the whole point is to see the dense rescans.
-  ctx.fillStyle = CHART_COLORS[0];
-  for (const point of points) {
-    if (point.p === null || point.p === undefined) {
-      continue;
-    }
-    const x = xAt(point);
-    const y = top + ph - Math.min(1, (Number(point.p) || 0) / peak) * ph;
-    ctx.beginPath();
-    ctx.arc(x, y, 1.6, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // Every sighting is marked below the player-count graph.
-  ctx.strokeStyle = "#7aa6cc";
-  ctx.globalAlpha = 0.8;
-  ctx.lineWidth = 1;
-  for (const point of points) {
-    const x = xAt(point);
-    ctx.beginPath();
-    ctx.moveTo(x + 0.5, top + ph + 2);
-    ctx.lineTo(x + 0.5, top + ph + 6);
-    ctx.stroke();
-  }
-  ctx.globalAlpha = 1;
   ctx.restore();
 
+  if (hover >= 0 && hover < visibleTimes.length) {
+    const x = xAt(visibleTimes[hover]);
+    ctx.strokeStyle = text;
+    ctx.globalAlpha = 0.35;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, top);
+    ctx.lineTo(x, base);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    for (const entry of normalized) {
+      const point = entry.points.find((item) => item.t === visibleTimes[hover]);
+      if (!point || !numericAt(point.value)) {
+        continue;
+      }
+      ctx.fillStyle = CHART_COLORS[2];
+      ctx.beginPath();
+      ctx.arc(x, yAt(Number(point.value)), 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  const tickCount = Math.max(2, Math.min(5, Math.floor(pw / 120) + 1));
   ctx.fillStyle = text;
   ctx.globalAlpha = 0.7;
-  ctx.textAlign = "left";
-  ctx.fillText(chartTime(t0), left, h - 9);
-  ctx.textAlign = "right";
-  ctx.fillText(chartTime(t1), left + pw, h - 9);
+  ctx.textBaseline = "alphabetic";
+  for (let i = 0; i < tickCount; i += 1) {
+    const fraction = tickCount === 1 ? 0.5 : i / (tickCount - 1);
+    const t = t0 + span * fraction;
+    let align = "center";
+    let x = plotLeft + pw * fraction;
+    if (i === 0) {
+      align = "left";
+      x = plotLeft;
+    } else if (i === tickCount - 1) {
+      align = "right";
+      x = plotLeft + pw;
+    }
+    ctx.textAlign = align;
+    ctx.fillText(chartTime(t), x, h - 9);
+  }
   ctx.globalAlpha = 1;
-  if (!visible) {
+
+  if (!visibleTimes.length) {
     ctx.fillStyle = text;
     ctx.globalAlpha = 0.6;
     ctx.textAlign = "center";
-    ctx.fillText("No sightings in this zoom window",
-                 left + pw / 2, top + ph / 2);
+    ctx.fillText(emptyText || "No data", plotLeft + pw / 2, top + ph / 2);
     ctx.globalAlpha = 1;
-  } else if (!counted) {
+  } else if (!hasValues) {
     ctx.fillStyle = text;
     ctx.globalAlpha = 0.6;
     ctx.textAlign = "center";
-    ctx.fillText("No player counts recorded for these sightings",
-                 left + pw / 2, top + ph / 2);
+    ctx.fillText(noValueText || emptyText || "No data",
+                 plotLeft + pw / 2, top + ph / 2);
     ctx.globalAlpha = 1;
   }
 
-  serverGeom = { left, top, pw, ph, t0, span, points };
+  const single = normalized.length === 1
+    ? normalized[0].points.filter(
+        (point) => point.t >= t0 && point.t <= t1,
+      )
+    : null;
+  return {
+    left: plotLeft, top, pw, ph, t0, t1, span, series: normalized,
+    points: normalized.length === 1 ? normalized[0].points : [],
+    visible: single, visibleTimes, hover,
+  };
+}
+
+function lineChartIndexAt(canvas, geom, clientX) {
+  if (!geom) {
+    return -1;
+  }
+  const rect = canvas.getBoundingClientRect();
+  const x = clientX - rect.left;
+  if (x < geom.left || x > geom.left + geom.pw) {
+    return -1;
+  }
+  const target = geom.t0 +
+    ((x - geom.left) / geom.pw) * geom.span;
+  const times = geom.visibleTimes || geom.visible || [];
+  let best = -1;
+  let bestDistance = Infinity;
+  for (let i = 0; i < times.length; i += 1) {
+    const t = typeof times[i] === "number" ? times[i] : times[i].t;
+    const distance = Math.abs(t - target);
+    if (distance < bestDistance) {
+      best = i;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+function drawServerChart(points) {
+  if (!points.length) {
+    serverGeom = null;
+    return;
+  }
+  const chartPoints = points
+    .map((point) => ({
+      t: Number(point.t) || 0,
+      value: point.p === null || point.p === undefined
+        ? null : Number(point.p) || 0,
+      p: point.p,
+      m: point.m,
+    }))
+    .filter((point) => point.t > 0);
+  const [t0, t1] = currentChartRange();
+  const hover = serverGeom ? serverGeom.hover : -1;
+  serverGeom = drawLineChart({
+    canvas: serverChart,
+    height: 150,
+    points: chartPoints,
+    t0,
+    t1,
+    left: 40,
+    right: 8,
+    top: 10,
+    bottom: 22,
+    color: CHART_COLORS[0],
+    hover,
+    zeroBased: true,
+    emptyText: "No sightings in this zoom window",
+    noValueText: "No player counts recorded for these sightings",
+  });
 }
 
 function drawPlayerChart(players) {
@@ -1039,6 +1181,25 @@ function drawPlayerChart(players) {
   playerGeom = { left, pw, t0, span, rowHeight, rows };
 }
 
+function scheduleHistoryChartsRender() {
+  if (historyChartsPending) {
+    return;
+  }
+  historyChartsPending = true;
+  requestAnimationFrame(() => {
+    historyChartsPending = false;
+    if (!historyData || historyEl.hidden) {
+      return;
+    }
+    if (!serverChart.hidden) {
+      drawServerChart(historyData.points || []);
+    }
+    if (!playerChart.hidden) {
+      drawPlayerChart(historyData.players || []);
+    }
+  });
+}
+
 function renderHistory() {
   if (!historyData) {
     return;
@@ -1104,6 +1265,17 @@ function showHistory(row) {
   if (!Array.isArray(historyData.players)) {
     historyData.players = [];
   }
+  // Unknown player counts are not sighting samples: drop them so they do
+  // not count toward sightings, stretch the time range, or show a tooltip.
+  historyData.points = historyData.points.filter((point) => {
+    if (!point) {
+      return false;
+    }
+    const t = Number(point.t) || 0;
+    const p = point.p;
+    return t > 0 && p !== null && p !== undefined &&
+      Number.isFinite(Number(p));
+  });
   chartDrag = null;
   resetChartViewToDefault();
 }
@@ -1126,35 +1298,30 @@ serverChart.addEventListener("mousemove", (event) => {
     hideTip();
     return;
   }
-  if (!serverGeom || !serverGeom.points.length) {
+  if (!serverGeom || !serverGeom.visible.length) {
     hideTip();
     return;
   }
-  const rect = serverChart.getBoundingClientRect();
-  const x = event.clientX - rect.left;
-  const geom = serverGeom;
-  if (x < geom.left || x > geom.left + geom.pw) {
-    hideTip();
-    return;
-  }
-  const target = geom.t0 + ((x - geom.left) / geom.pw) * geom.span;
-  let best = null;
-  let bestDistance = Infinity;
-  for (const point of geom.points) {
-    const distance = Math.abs((Number(point.t) || 0) - target);
-    if (distance < bestDistance) {
-      best = point;
-      bestDistance = distance;
+  const index = lineChartIndexAt(serverChart, serverGeom, event.clientX);
+  if (index === serverGeom.hover) {
+    if (index >= 0) {
+      const point = serverGeom.visible[index];
+      const players = `${point.p} player${Number(point.p) === 1 ? "" : "s"}`;
+      showTip(`${chartTime(point.t)} — ${players}`,
+              event.clientX, event.clientY);
     }
-  }
-  if (!best) {
-    hideTip();
     return;
   }
-  const players = best.p === null || best.p === undefined
-    ? "players unknown"
-    : `${best.p} player${Number(best.p) === 1 ? "" : "s"}`;
-  showTip(`${chartTime(best.t)} — ${players}`, event.clientX, event.clientY);
+  serverGeom.hover = index;
+  scheduleHistoryChartsRender();
+  if (index >= 0) {
+    const point = serverGeom.visible[index];
+    const players = `${point.p} player${Number(point.p) === 1 ? "" : "s"}`;
+    showTip(`${chartTime(point.t)} — ${players}`,
+            event.clientX, event.clientY);
+  } else {
+    hideTip();
+  }
 });
 
 playerChart.addEventListener("mousemove", (event) => {
@@ -1192,7 +1359,13 @@ playerChart.addEventListener("mousemove", (event) => {
           event.clientX, event.clientY);
 });
 
-serverChart.addEventListener("mouseleave", hideTip);
+serverChart.addEventListener("mouseleave", () => {
+  hideTip();
+  if (serverGeom && serverGeom.hover >= 0) {
+    serverGeom.hover = -1;
+    scheduleHistoryChartsRender();
+  }
+});
 playerChart.addEventListener("mouseleave", hideTip);
 
 function beginChartDrag(event, canvas, left, right, pan) {
@@ -1211,6 +1384,9 @@ function beginChartDrag(event, canvas, left, right, pan) {
     canvas.setPointerCapture(event.pointerId);
   } catch (error) {
     // Pointer capture is best-effort.
+  }
+  if (canvas === serverChart && serverGeom) {
+    serverGeom.hover = -1;
   }
   hideTip();
   event.preventDefault();
@@ -1245,8 +1421,9 @@ function attachChartControls(canvas, left, right, handlers = {}) {
   const pan = handlers.pan || panChartPixels;
   const zoom = handlers.zoom || zoomChartAt;
   const reset = handlers.reset || resetChartView;
+  const leftEdge = () => (typeof left === "function" ? left() : left);
   canvas.addEventListener("pointerdown", (event) => {
-    beginChartDrag(event, canvas, left, right, pan);
+    beginChartDrag(event, canvas, leftEdge(), right, pan);
   });
   canvas.addEventListener("pointermove", moveChartDrag);
   canvas.addEventListener("pointerup", endChartDrag);
@@ -1255,7 +1432,7 @@ function attachChartControls(canvas, left, right, handlers = {}) {
     event.preventDefault();
     const rect = canvas.getBoundingClientRect();
     zoom(event.deltaY, event.clientX - rect.left,
-         canvas.clientWidth, left, right);
+         canvas.clientWidth, leftEdge(), right);
   }, { passive: false });
   canvas.addEventListener("dblclick", (event) => {
     event.preventDefault();
@@ -1263,14 +1440,15 @@ function attachChartControls(canvas, left, right, handlers = {}) {
   });
 }
 
-attachChartControls(serverChart, 40, 8);
+attachChartControls(serverChart, () => (serverGeom ? serverGeom.left : 40), 8);
 attachChartControls(playerChart, 92, 8);
-attachChartControls(onlineChart, 64, 14, {
+attachChartControls(onlineChart, () => (onlineGeom ? onlineGeom.left : 64), 14, {
   pan: onlinePan,
   zoom: onlineZoom,
   reset: resetOnlineView,
 });
-attachChartControls(versionHistoryChart, 64, 14, {
+attachChartControls(versionHistoryChart,
+                    () => (versionHistoryGeom ? versionHistoryGeom.left : 64), 14, {
   pan: versionHistoryPan,
   zoom: versionHistoryZoom,
   reset: resetVersionHistoryView,
@@ -1735,7 +1913,6 @@ function onlinePan(dx, width, left, right) {
 
 function drawOnlineChart() {
   const points = (onlineData && onlineData.points) || [];
-  const hover = onlineGeom ? onlineGeom.hover : -1;
   if (!points.length) {
     onlineGeom = null;
     onlineChart.hidden = true;
@@ -1745,17 +1922,6 @@ function drawOnlineChart() {
   }
   onlineChart.hidden = false;
   onlineEmpty.hidden = true;
-
-  const { ctx, w, h, text } = chartSetup(onlineChart, 320);
-  const left = 64;
-  const right = 14;
-  const top = 18;
-  const bottom = 30;
-  const pw = Math.max(1, w - left - right);
-  const ph = Math.max(1, h - top - bottom);
-  const full = onlineFullRange();
-  const [t0, t1] = currentViewRange(onlineRange, full);
-  const span = Math.max(1, t1 - t0);
   if (onlineResetZoom) {
     onlineResetZoom.hidden = !onlineRange.zoomed;
   }
@@ -1763,130 +1929,23 @@ function drawOnlineChart() {
     onlineTitle.textContent = "SERVERS ONLINE PER HOUR" +
       (onlineRange.zoomed ? " • ZOOMED" : "");
   }
-  const visible = points.filter((point) => point.t >= t0 && point.t <= t1);
-  let minRaw = Infinity;
-  let maxRaw = 0;
-  for (const point of (visible.length ? visible : points)) {
-    minRaw = Math.min(minRaw, point.online);
-    maxRaw = Math.max(maxRaw, point.online);
-  }
-  const { bottom: valueMin, top: valueMax, steps } =
-    niceRange(minRaw, maxRaw);
-  const valueSpan = Math.max(1, valueMax - valueMin);
-  const mid = "rgba(128,128,128,0.4)";
-
-  ctx.font = "11px ui-monospace, monospace";
-  ctx.textBaseline = "middle";
-  for (let g = 0; g <= steps; g += 1) {
-    const value = valueMin + (valueSpan * g) / steps;
-    const y = top + ph - (ph * g) / steps;
-    ctx.strokeStyle = mid;
-    ctx.globalAlpha = g === 0 ? 0.8 : 0.45;
-    ctx.beginPath();
-    ctx.moveTo(left, y + 0.5);
-    ctx.lineTo(left + pw, y + 0.5);
-    ctx.stroke();
-    ctx.globalAlpha = 0.75;
-    ctx.fillStyle = text;
-    ctx.textAlign = "right";
-    const label = Number.isInteger(value)
-      ? value.toLocaleString()
-      : value.toFixed(1);
-    ctx.fillText(label, left - 5, y);
-  }
-  ctx.globalAlpha = 1;
-
-  const xAt = (t) => left + (((t - t0) / span) * pw);
-  const yAt = (value) => {
-    const ratio = (value - valueMin) / valueSpan;
-    return top + ph - Math.max(0, Math.min(1, ratio)) * ph;
-  };
-  const base = top + ph;
-
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(left, top, pw, ph);
-  ctx.clip();
-  if (points.length > 1) {
-    ctx.beginPath();
-    ctx.moveTo(xAt(points[0].t), base);
-    for (const point of points) {
-      ctx.lineTo(xAt(point.t), yAt(point.online));
-    }
-    ctx.lineTo(xAt(points[points.length - 1].t), base);
-    ctx.closePath();
-    ctx.fillStyle = CHART_COLORS[0];
-    ctx.globalAlpha = 0.15;
-    ctx.fill();
-    ctx.globalAlpha = 1;
-  }
-
-  ctx.beginPath();
-  ctx.moveTo(xAt(points[0].t), yAt(points[0].online));
-  for (let i = 1; i < points.length; i += 1) {
-    ctx.lineTo(xAt(points[i].t), yAt(points[i].online));
-  }
-  ctx.strokeStyle = CHART_COLORS[0];
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-
-  if (visible.length <= 300) {
-    ctx.fillStyle = CHART_COLORS[0];
-    for (const point of visible) {
-      ctx.beginPath();
-      ctx.arc(xAt(point.t), yAt(point.online), 1.5, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-  ctx.restore();
-
-  if (hover >= 0 && hover < visible.length) {
-    const point = visible[hover];
-    const x = xAt(point.t);
-    ctx.strokeStyle = text;
-    ctx.globalAlpha = 0.35;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(x, top);
-    ctx.lineTo(x, base);
-    ctx.stroke();
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = CHART_COLORS[2];
-    ctx.beginPath();
-    ctx.arc(x, yAt(point.online), 3, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  const tickCount = Math.max(2, Math.min(5, Math.floor(pw / 120) + 1));
-  ctx.fillStyle = text;
-  ctx.globalAlpha = 0.7;
-  ctx.textBaseline = "alphabetic";
-  for (let i = 0; i < tickCount; i += 1) {
-    const fraction = tickCount === 1 ? 0.5 : i / (tickCount - 1);
-    const t = t0 + span * fraction;
-    let align = "center";
-    let x = left + pw * fraction;
-    if (i === 0) {
-      align = "left";
-      x = left;
-    } else if (i === tickCount - 1) {
-      align = "right";
-      x = left + pw;
-    }
-    ctx.textAlign = align;
-    ctx.fillText(chartTime(t), x, h - 9);
-  }
-  ctx.globalAlpha = 1;
-
-  if (!visible.length) {
-    ctx.fillStyle = text;
-    ctx.globalAlpha = 0.6;
-    ctx.textAlign = "center";
-    ctx.fillText("No samples in this zoom window", left + pw / 2, top + ph / 2);
-    ctx.globalAlpha = 1;
-  }
-
-  onlineGeom = { left, top, pw, ph, t0, span, points, visible, hover };
+  const full = onlineFullRange();
+  const [t0, t1] = currentViewRange(onlineRange, full);
+  const hover = onlineGeom ? onlineGeom.hover : -1;
+  onlineGeom = drawLineChart({
+    canvas: onlineChart,
+    height: 320,
+    points: points.map((point) => ({ ...point, value: point.online })),
+    t0,
+    t1,
+    left: 64,
+    right: 14,
+    top: 18,
+    bottom: 30,
+    color: CHART_COLORS[0],
+    hover,
+    emptyText: "No samples in this zoom window",
+  });
 }
 
 function scheduleOnlineRender() {
@@ -1900,29 +1959,6 @@ function scheduleOnlineRender() {
       drawOnlineChart();
     }
   });
-}
-
-function onlineIndexAt(clientX) {
-  if (!onlineGeom) {
-    return -1;
-  }
-  const rect = onlineChart.getBoundingClientRect();
-  const x = clientX - rect.left;
-  if (x < onlineGeom.left || x > onlineGeom.left + onlineGeom.pw) {
-    return -1;
-  }
-  const target = onlineGeom.t0 +
-    ((x - onlineGeom.left) / onlineGeom.pw) * onlineGeom.span;
-  let best = -1;
-  let bestDistance = Infinity;
-  for (let i = 0; i < onlineGeom.visible.length; i += 1) {
-    const distance = Math.abs(onlineGeom.visible[i].t - target);
-    if (distance < bestDistance) {
-      best = i;
-      bestDistance = distance;
-    }
-  }
-  return best;
 }
 
 function showOnlineTip(index, clientX, clientY) {
@@ -2656,218 +2692,49 @@ function drawVersionHistoryChart() {
   if (versionHistoryReset) {
     versionHistoryReset.hidden = !versionHistoryRange.zoomed;
   }
-  const { ctx, w, h, text } = chartSetup(versionHistoryChart, 360);
-  const left = 64;
-  const right = 14;
-  const top = 18;
-  const bottom = 30;
-  const pw = Math.max(1, w - left - right);
-  const ph = Math.max(1, h - top - bottom);
   const full = versionHistoryFullRange();
   const [t0, t1] = currentViewRange(versionHistoryRange, full);
-  const span = Math.max(1, t1 - t0);
+  const hover = versionHistoryGeom ? versionHistoryGeom.hover : -1;
+  const series = data.categories.map((category, index) => ({
+    color: category.color,
+    fill: false,
+    points: data.samples.map((sample) => ({
+      t: sample.t,
+      value: ((sample.counts[index] || 0) /
+              Math.max(1, sample.total)) * 100,
+    })),
+  }));
+  const geom = drawLineChart({
+    canvas: versionHistoryChart,
+    height: 360,
+    series,
+    t0,
+    t1,
+    left: 64,
+    right: 14,
+    top: 18,
+    bottom: 30,
+    hover,
+    zeroBased: true,
+    scaleAll: true,
+    targetSteps: 7,
+    minTop: 5,
+    formatValue: (value) => `${Math.round(value)}%`,
+    emptyText: "No samples in this zoom window",
+  });
   const visible = data.samples.filter(
     (sample) => sample.t >= t0 && sample.t <= t1,
   );
-  let maxShare = 0;
-  for (const sample of data.samples) {
-    const denominator = Math.max(1, sample.total);
-    for (const count of sample.counts) {
-      maxShare = Math.max(maxShare, ((count || 0) / denominator) * 100);
-    }
-  }
-  const valueMin = 0;
-  const { top: valueMax, steps } = niceRange(
-    0, Math.max(5, maxShare), 7);
-  const valueSpan = valueMax - valueMin;
-  const mid = "rgba(128,128,128,0.4)";
-
-  ctx.font = "11px ui-monospace, monospace";
-  ctx.textBaseline = "middle";
-  for (let g = 0; g <= steps; g += 1) {
-    const value = valueMin + (valueSpan * g) / steps;
-    const y = top + ph - (ph * g) / steps;
-    ctx.strokeStyle = mid;
-    ctx.globalAlpha = g === 0 ? 0.8 : 0.45;
-    ctx.beginPath();
-    ctx.moveTo(left, y + 0.5);
-    ctx.lineTo(left + pw, y + 0.5);
-    ctx.stroke();
-    ctx.globalAlpha = 0.75;
-    ctx.fillStyle = text;
-    ctx.textAlign = "right";
-    ctx.fillText(`${Math.round(value)}%`, left - 5, y);
-  }
-  ctx.globalAlpha = 1;
-
-  const xAt = (t) => left + (((t - t0) / span) * pw);
-  const yAt = (value) => {
-    const ratio = (value - valueMin) / valueSpan;
-    return top + ph - Math.max(0, Math.min(1, ratio)) * ph;
-  };
-
-  let firstVisible = -1;
-  let lastVisible = -1;
-  for (let i = 0; i < data.samples.length; i += 1) {
-    const sample = data.samples[i];
-    if (sample.t >= t0 && sample.t <= t1) {
-      if (firstVisible < 0) {
-        firstVisible = i;
-      }
-      lastVisible = i;
-    }
-  }
-  const drawSamples = firstVisible >= 0
-    ? data.samples.slice(Math.max(0, firstVisible - 1),
-                         Math.min(data.samples.length, lastVisible + 2))
-    : [];
-  const percentages = drawSamples.map((sample) => {
-    const denominator = Math.max(1, sample.total);
-    return sample.counts.map(
-      (count) => ((count || 0) / denominator) * 100,
-    );
-  });
-  const pointSpacing = drawSamples.length > 1
-    ? pw / (drawSamples.length - 1)
-    : pw;
-  const showMarkers = drawSamples.length <= 140 || pointSpacing >= 6;
-
-  if (drawSamples.length) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(left, top, pw, ph);
-    ctx.clip();
-    ctx.lineJoin = "round";
-    ctx.lineCap = "round";
-    for (let categoryIndex = 0;
-         categoryIndex < data.categories.length;
-         categoryIndex += 1) {
-      const category = data.categories[categoryIndex];
-      ctx.strokeStyle = category.color;
-      ctx.fillStyle = category.color;
-      ctx.lineWidth = 1.5;
-      if (drawSamples.length === 1) {
-        const x = xAt(drawSamples[0].t);
-        const y = yAt(percentages[0][categoryIndex]);
-        ctx.beginPath();
-        ctx.arc(x, y, 2.2, 0, Math.PI * 2);
-        ctx.fill();
-        continue;
-      }
-      ctx.beginPath();
-      for (let i = 0; i < drawSamples.length; i += 1) {
-        const x = xAt(drawSamples[i].t);
-        const y = yAt(percentages[i][categoryIndex]);
-        if (i === 0) {
-          ctx.moveTo(x, y);
-        } else {
-          ctx.lineTo(x, y);
-        }
-      }
-      ctx.stroke();
-      if (showMarkers) {
-        for (let i = 0; i < drawSamples.length; i += 1) {
-          const x = xAt(drawSamples[i].t);
-          const y = yAt(percentages[i][categoryIndex]);
-          ctx.beginPath();
-          ctx.arc(x, y, 1.6, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-    }
-    ctx.restore();
-  }
-
-  const hover = versionHistoryGeom ? versionHistoryGeom.hover : -1;
-  if (hover >= 0 && hover < visible.length) {
-    const sample = visible[hover];
-    const x = xAt(sample.t);
-    ctx.strokeStyle = text;
-    ctx.globalAlpha = 0.35;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(x, top);
-    ctx.lineTo(x, top + ph);
-    ctx.stroke();
-    ctx.globalAlpha = 1;
-    const denominator = Math.max(1, sample.total);
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(left, top, pw, ph);
-    ctx.clip();
-    for (let i = 0; i < data.categories.length; i += 1) {
-      const count = sample.counts[i] || 0;
-      if (!count) {
-        continue;
-      }
-      const y = yAt((count / denominator) * 100);
-      ctx.fillStyle = data.categories[i].color;
-      ctx.beginPath();
-      ctx.arc(x, y, 2.6, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
-  }
-
-  const tickCount = Math.max(2, Math.min(5, Math.floor(pw / 120) + 1));
-  ctx.fillStyle = text;
-  ctx.globalAlpha = 0.7;
-  ctx.textBaseline = "alphabetic";
-  for (let i = 0; i < tickCount; i += 1) {
-    const fraction = tickCount === 1 ? 0.5 : i / (tickCount - 1);
-    const t = t0 + span * fraction;
-    let align = "center";
-    let x = left + pw * fraction;
-    if (i === 0) {
-      align = "left";
-      x = left;
-    } else if (i === tickCount - 1) {
-      align = "right";
-      x = left + pw;
-    }
-    ctx.textAlign = align;
-    ctx.fillText(chartTime(t), x, h - 9);
-  }
-  ctx.globalAlpha = 1;
-
-  if (!visible.length) {
-    ctx.fillStyle = text;
-    ctx.globalAlpha = 0.6;
-    ctx.textAlign = "center";
-    ctx.fillText("No samples in this zoom window",
-                 left + pw / 2, top + ph / 2);
-    ctx.globalAlpha = 1;
-  }
-
   versionHistoryGeom = {
-    left, top, pw, ph, t0, span, categories: data.categories,
-    visible, hover,
+    ...geom,
+    visible,
+    categories: data.categories,
+    hover,
   };
 }
 
 function versionHistoryIndexAt(clientX) {
-  if (!versionHistoryGeom) {
-    return -1;
-  }
-  const rect = versionHistoryChart.getBoundingClientRect();
-  const x = clientX - rect.left;
-  if (x < versionHistoryGeom.left ||
-      x > versionHistoryGeom.left + versionHistoryGeom.pw) {
-    return -1;
-  }
-  const target = versionHistoryGeom.t0 +
-    ((x - versionHistoryGeom.left) / versionHistoryGeom.pw) *
-      versionHistoryGeom.span;
-  let best = -1;
-  let bestDistance = Infinity;
-  for (let i = 0; i < versionHistoryGeom.visible.length; i += 1) {
-    const distance = Math.abs(versionHistoryGeom.visible[i].t - target);
-    if (distance < bestDistance) {
-      best = i;
-      bestDistance = distance;
-    }
-  }
-  return best;
+  return lineChartIndexAt(versionHistoryChart, versionHistoryGeom, clientX);
 }
 
 function showVersionHistoryTip(index, clientX, clientY) {
@@ -3127,7 +2994,7 @@ onlineChart.addEventListener("mousemove", (event) => {
   if (!onlineGeom) {
     return;
   }
-  const index = onlineIndexAt(event.clientX);
+  const index = lineChartIndexAt(onlineChart, onlineGeom, event.clientX);
   if (index === onlineGeom.hover) {
     if (index >= 0) {
       showOnlineTip(index, event.clientX, event.clientY);
