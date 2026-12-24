@@ -6959,6 +6959,21 @@ def _op_probe(host, port, username, protocol, proxy=None, commands=None,
                 return {"outcome": "error",
                         "message": "Timed out during login"}
 
+            if (check_auth and auth_requested and not auth_passed
+                    and auth_token
+                    and packet_id != ids["play_system_chat"]
+                    and auth_token.encode("ascii") in buf):
+                # Modern servers deliver /msg output in a chat packet other
+                # than system_chat (e.g. disguised_chat), so accept the
+                # nonce from any post-login packet payload.
+                auth_passed = True
+                if play_deadline is not None:
+                    play_deadline = max(
+                        play_deadline,
+                        time.monotonic() + OP_FINDER_PLAY_GRACE)
+                if pending_permission_level is not None:
+                    return permission_result(pending_permission_level)
+
             if state == "login":
                 if packet_id == 3:  # Set/Setup Compression
                     thr, _ = read_varint_from_bytes(buf, pos)
