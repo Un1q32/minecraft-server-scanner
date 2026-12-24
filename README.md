@@ -65,7 +65,7 @@ When masscan reports insufficient privileges and `sudo` is available (Linux/macO
 
 #### Cracked column
 
-The result table has a CRACKED column. The status ping seeds a likely verdict for a newly seen server (a sampled player's UUID matching the offline-mode UUID for its name), but it never overwrites an existing verdict: an online-mode proxy can expose offline UUIDs while still requiring Mojang auth. A click on `Check Cracked` login-probes selected rows for confirmation (`Yes`, `No`, `Unknown`; previously stored verdicts are read from `servers.db`). A blank cell means unset/unknown; a transient whitelist kick such as "server starting, please reconnect" unsets it instead of guessing. A whitelist or login-plugin kick before encryption is treated as unknown rather than cracked, because online-mode proxies can reject at that stage too. A status scan never changes an existing value; only an explicit cracked probe does (`Check Cracked`, the CLI `--recheck-cracked`, the Rust viewer's **Recheck cracked**, or continuous mode's bounded auto-recheck), and all of them use the same minimal login handshake. The column is sortable. Older databases may contain heuristic cracked guesses written by status pings; on startup those non-authoritative `cracked=1` rows are reset once to unknown (explicit checker verdicts are kept), so old false positives stop showing as **Cracked**.
+The result table has a CRACKED column. The status ping seeds a likely verdict for a newly seen server (a sampled player's UUID matching the offline-mode UUID for its name), but it never overwrites an existing verdict: an online-mode proxy can expose offline UUIDs while still requiring Mojang auth. A click on `Check Cracked` login-probes selected rows for confirmation (`Yes`, `No`, `Unknown`; previously stored verdicts are read from `servers.db`). A blank cell means unset/unknown; a transient whitelist kick such as "server starting, please reconnect" unsets it instead of guessing. A whitelist or login-plugin kick before encryption is treated as unknown rather than cracked, because online-mode proxies can reject at that stage too. A status scan never changes an existing value; only an explicit cracked probe does (`Check Cracked`, the CLI `--recheck-cracked`, or continuous mode's bounded auto-recheck), and all of them use the same minimal login handshake. The column is sortable. Older databases may contain heuristic cracked guesses written by status pings; on startup those non-authoritative `cracked=1` rows are reset once to unknown (explicit checker verdicts are kept), so old false positives stop showing as **Cracked**.
 
 ### Whitelist verification
 
@@ -250,8 +250,8 @@ write-once and identified by UUID: adding a note creates it, deleting it
 stores a permanent `text=NULL` tombstone, and a stale client cannot edit or
 resurrect a stored note. A server can have any number of notes.
 `mcscan.py --sync` always syncs both databases; `--download-db` downloads
-both. Notes appear in the Rust viewer's detail pane and in the Python
-viewer's Notes column/button; the static web viewer does not serve notes.
+both. Notes appear in the Python viewer's Notes column/button; the static web
+viewer does not serve notes.
 
 Security: every `/api/*` endpoint requires auth — unauthenticated reads and
 writes get 401 and reveal nothing. Clients sign requests with HMAC-SHA256
@@ -668,77 +668,32 @@ and masscan additionally receives them as an `--excludefile`. The round
 header reports how many specs that removed, and edits to the file apply to
 the next round without a restart.
 
-## Rust DB viewer (`dbviewer`)
+## Web DB viewer (`webui`)
 
-The Python GUI builds a widget per server, which becomes slow once the
-shared DB has tens of thousands of rows. `dbviewer/` is a small Rust + Qt 6
-(QML) application that only views `servers.db`: it opens the database
-read-only, exposes the rows through a `QAbstractTableModel`, and lets Qt's
-`TableView` ask for just the visible cells. There is no masscan sweep in
-the viewer, but **Rescan** re-pings the selected rows and updates the local
-DB, **Sync DB** runs `mcscan.py --sync`, **Recheck cracked** runs the
-minimal login handshake for the selected rows, and **Recheck whitelist**
-runs the same whitelist login probes as the GUI.
+A browser UI for the same `servers.db`, for when you want the table without
+launching Qt. It is a static site: nginx serves `webui/static/` plus the live
+`servers.db` and `servers.db-wal` directly. There is no Python process.
 
-On a 113k-row database, the release build opens the whole table in about
-80–110 ms; searches take 45–90 ms and sorting is in memory (a few ms to
-about 45 ms).
-
-### Build and run
-
-Requirements: a Rust toolchain, Qt 6.5 or newer (Quick and Quick Controls 2),
-CMake, and `qmake`/`qmake6` on `PATH`. CXX-Qt handles Linux, Windows and macOS; there is
-no platform-specific code beyond suppressing the console window on Windows.
-
-    cd dbviewer
-    cargo build --release
-    ./target/release/dbviewer [servers.db]
-
-    dbviewer --db servers.db --query "players>=10" --sort last_seen:desc
-
-Command-line options:
-
-- `--db PATH` (or a bare path) — database to open; defaults to
-  `servers.db` in the current directory. A directory works too.
-- `--query EXPR` — initial search expression.
-- `--sort COL[:asc|desc]` — initial sort (`ip_port`, `motd`, `players`,
-  `version`, `cracked`, `whitelist`, `first_seen`, `last_seen`, `status`,
-  `times_seen`). The direction defaults to ascending.
-
-You can also drag a `.db` file onto the window, or use **Open DB…** (Ctrl+O).
-The table follows the desktop's Qt palette (light or dark). Columns use the
-native Qt table header: drag the divider between headers to resize them. The
-vertical scrollbar has its own column beside the table and the horizontal one
-its own strip below it, so both are easy to grab (and clicking anywhere on a
-bar jumps that way). The columns match
-the Python Servers tab — IP, MOTD, PLAYERS, VERSION, CRACKED, WHITELIST,
-ONLINE NAMES, SEEN NAMES, FIRST SEEN, LAST SEEN, STATUS and TIMES SEEN (the
-Python tab also has a NOTES count column). STATUS is **Online** when the
-last attempt answered and **Offline** when it timed out or was refused.
+It is read-only: there is no Open DB picker, no whitelist recheck, and no
+scan/sync action. **Refresh** reloads `servers.db` from disk, so it picks up
+changes written by a scanner running elsewhere. The table has 11 server
+columns with numeric version/IP sorting, stacked sort keys, the search
+language below, a detail pane, and Copy IP(s). Selecting a row draws its
+sighting and player-activity charts (hover a point for its local time).
+Notes are intentionally not served here.
 
 All viewers hide offline servers by default. Tick **Show offline** in the
-Python, dbviewer, or web toolbar to include them; the Fabric mod has a
-**Status** filter that defaults to **Online** (choose **All** or
-**Offline** to see the rest). The STATUS column is hidden while offline
-rows are hidden, because every visible row is then online. Selecting a row draws its sighting
-history above the detail text: a shaded player-count line scaled from
-zero with a hover guide and orange marker on the closest sample, then one
-row per player showing when that player was sampled online. Sightings
-without a recorded player count are not chart samples and are omitted.
-The initial window is the most recent 48 hours of data.
-Scroll the graph to zoom, drag to pan, and double-click (or **Show all**) to
-see the full range. Points are local 12-hour time; storage stays UTC epoch.
-The detail pane also shows the server's
-notes from the sibling `notes.db`, and the **Notes** button opens a dialog
-to add or delete them. Added/deleted notes are written to `notes.db` with
-`needs_sync=1`, so the next **Sync DB** uploads them. Clicking a
-header sorts with the same keys and direction as the Python GUI: the first
-click ascending, the next descending, with versions compared numerically
-(`1.9 < 1.21.1 < 1.21.10`), IPs as octets, and timestamps by displayed
-minute. Clicks stack: the last-clicked column is the primary sort and
-earlier columns break ties (sorting by version and then whitelist keeps the
-version order inside each whitelist group). A sync/recheck reload re-applies
-the whole stack, not just the last column.
+Python or web toolbar to include them; the Fabric mod has a **Status**
+filter that defaults to **Online** (choose **All** or **Offline** to see
+the rest). The STATUS column is hidden while offline rows are hidden,
+because every visible row is then online. Selecting a row draws its sighting
+history above the detail text: a shaded player-count line scaled from zero
+with a hover guide and orange marker on the closest sample, then one row per
+player showing when that player was sampled online. Sightings without a
+recorded player count are not chart samples and are omitted. The initial
+window is the most recent 48 hours of data. Scroll the graph to zoom, drag
+to pan, and double-click (or **Show all**) to see the full range. Points are
+local 12-hour time; storage stays UTC epoch.
 
 ### Searching
 
@@ -763,114 +718,6 @@ MOTD, version, whitelist and sampled player names.
 
 Every value is bound as a SQL parameter and every field name comes from a
 whitelist, so search input cannot change the query shape.
-
-### Sync
-
-**Sync DB** runs `<python> mcscan.py --sync` in the database's directory
-(where `netdb.json` lives). The log dialog opens automatically only if the
-command is still running after 10 seconds or exits non-zero; a quick
-successful sync stays quiet and its output is available from the **Log**
-button. The viewer reloads the current query when the sync finishes and
-re-applies the active sort, so changed rows move into their new positions.
-`mcscan.py` is
-looked for next to the database, one directory up, then in the working
-directory; the interpreter is `python3` (`python` on Windows), or whatever
-`DBVIEWER_PYTHON` names:
-
-    DBVIEWER_PYTHON=py dbviewer          # Windows launcher, if needed
-
-### Rescan
-
-Select one or more rows and click **Rescan**. The viewer runs
-
-    <python> mcscan.py --rescan IP:PORT ...
-
-in the database's directory. This is a status ping only: no masscan sweep
-and no shared-DB sync. It refreshes MOTD, version, player counts/samples and
-`last_seen`, and the table reloads and re-applies the active sort when it
-finishes. The job log follows the same 10-second / non-zero-exit rule as
-**Sync DB**. Status pings run with 256 workers by default; set
-`MC_STATUS_WORKERS` to tune that; `MC_STATUS_TIMEOUT` sets the per-connection
-timeout (default 3 seconds). Targets whose first ping fails are retried once
-in a verification pass at one quarter of that worker count and twice the
-per-connection timeout before they are marked offline. Status pings connect
-to IPv4 literals without
-DNS, enable `TCP_NODELAY`, send the handshake in one write, and parse the
-response from one buffered read. Results are written to SQLite in
-batches and the User Log tab refresh is coalesced to at most every two
-seconds, so large rescans spend their time on the network instead of one
-commit per server.
-
-### Recheck cracked
-
-Select one or more rows and click **Recheck cracked**. The viewer runs
-
-    <python> mcscan.py --recheck-cracked IP:PORT ...
-
-in the database's directory and reloads the table when it finishes. This
-is the minimal login handshake, not a status ping: Encryption Request marks
-the row **No**, Login Success without encryption marks it **Yes**, and a
-whitelist/plugin/throttle kick or timeout stays **Unknown** and leaves the
-existing value alone. Definitive verdicts update the cracked column in
-`servers.db`.
-
-### Recheck whitelist
-
-Select one or more rows and click **Recheck whitelist** (click, Ctrl-click
-or Shift-click to select). The viewer runs
-
-    <python> mcscan.py --recheck-whitelist IP:PORT ...
-
-in the database's directory and reloads the table when it finishes. Its log
-follows the same rule: the dialog appears only for a job still running after
-10 seconds or one that exits non-zero, and the table reloads and re-applies
-the active sort when it ends (e.g. a freshly checked whitelist row moves into
-place). The same row selection feeds
-**Copy IP(s)**, which puts the selected `IP:PORT` values on the clipboard,
-one per line. Whitelist probes log in with the selected account's username
-on a single connection. Cracked servers accept that login directly, so they
-never contact Mojang; online-mode servers answer with an Encryption Request
-and the Mojang join runs on the same connection. This does not depend on
-the stored cracked verdict, and the handshake corrects that stored state
-when it disagrees: an offline accept records cracked, while an Encryption
-Request records online-mode. A UUID-less imported account resolves its
-profile and reconnects once before authenticating. Mojang contacts are
-paced to one per account every 20 seconds and one globally every 10 seconds;
-the timers run concurrently, so two accounts give one online login every
-10 seconds. If every account is still cooling, a probe waits for one before
-starting because the server's mode is unknown until the handshake. A
-cracked result starts no new timers, so the next check can start
-immediately.
-Mojang sessionserver rate limits (HTTP 403 or 429) are detected
-automatically: every 403 is treated as throttling, since Mojang does not
-send a distinguishing message. The probe retries the same server with
-another stored account, and the rate-limited account is not used again for
-120 seconds. If the next login after that wait is rate-limited again, the
-account is parked for 10 minutes. If an account is rate-limited again after
-a 10-minute cooldown, the probe refreshes its token and immediately retries
-the login once, bypassing the normal Mojang contact timers for that retry.
-If the retry is also rate-limited, the account stays on the 10-minute timer.
-If every stored account is cooling down, the recheck sleeps until one is
-available again instead of skipping or failing the remaining servers. A 401
-is still treated as a token problem. If only one account exists, or a second
-account is also rate-limited, that server keeps its previous whitelist
-verdict instead of being marked unknown.
-
-## Web DB viewer (`webui`)
-
-A browser UI for the same `servers.db`, for when you want the table without
-launching Qt. It is a static site: nginx serves `webui/static/` plus the live
-`servers.db` and `servers.db-wal` directly. There is no Python process.
-
-It is read-only: there is no Open DB picker, no whitelist recheck, and no
-scan/sync action. **Refresh** reloads `servers.db` from disk, so it picks up
-changes written by a scanner running elsewhere. The 11 server columns,
-numeric version/IP sorting, stacked sort keys, search language, detail pane
-and Copy IP(s) all match the Rust viewer's table. Selecting a row also draws
-the same sighting and player-activity charts as the Rust viewer (hover a
-point for its local time). The initial window is the most recent 48 hours
-of data; use the mouse wheel to zoom, drag to pan, and double-click or
-**Show all** to see the full range. Notes are intentionally not served here.
 
 The **New / day** tab graphs how many servers were first seen on each US
 Eastern day (DST-aware). Missing days are drawn as zero, and hovering a bar
