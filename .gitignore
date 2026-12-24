@@ -14,6 +14,7 @@ saved.txt
 .dbserver_token
 netdb.json
 netdb.sqlite3
+.db-download-*
 netdb.sqlite3-wal
 netdb.sqlite3-shm
 netdb-notes.sqlite3
