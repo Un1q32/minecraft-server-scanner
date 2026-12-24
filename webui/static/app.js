@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "52";
+const ASSET_VERSION = "53";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -1226,7 +1226,7 @@ function renderHistory() {
     serverTitle.hidden = false;
     serverChart.hidden = false;
     const peak = peakPlayers(points);
-    serverTitle.textContent = `SIGHTINGS ${points.length} • PEAK ${peak}`;
+    serverTitle.textContent = `SIGHTINGS • PEAK ${peak}`;
     drawServerChart(points);
   } else {
     serverTitle.hidden = true;
@@ -1237,7 +1237,7 @@ function renderHistory() {
   if (players.length) {
     playerTitle.hidden = false;
     playerChart.hidden = false;
-    playerTitle.textContent = `PLAYER ACTIVITY • ${players.length} SEEN`;
+    playerTitle.textContent = "PLAYER ACTIVITY";
     drawPlayerChart(players);
   } else {
     playerTitle.hidden = true;
@@ -2010,8 +2010,7 @@ function loadOnline(prefix = "") {
     return;
   }
   const latest = points[points.length - 1];
-  setStatus(`${prefix}${plural(points.length, "online sample")} | ` +
-            `latest ${latest.online.toLocaleString()} / ` +
+  setStatus(`${prefix}latest ${latest.online.toLocaleString()} / ` +
             `${latest.total.toLocaleString()} online | ` +
             `${chartTime(points[0].t)} – ${chartTime(latest.t)}`);
 }
@@ -2792,8 +2791,7 @@ function updateVersionsStatus(prefix = "") {
     }
     const first = samples[0];
     const last = samples[samples.length - 1];
-    setStatus(`${prefix}${plural(samples.length, "hourly version sample")} | ` +
-              `${chartTime(first.t)} – ${chartTime(last.t)}`);
+    setStatus(`${prefix}${chartTime(first.t)} – ${chartTime(last.t)}`);
   } else if (!versionData || !versionData.total) {
     setStatus(`${prefix}No version data recorded.`);
   } else {

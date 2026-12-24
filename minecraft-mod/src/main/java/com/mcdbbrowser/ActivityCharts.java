@@ -88,7 +88,7 @@ final class ActivityCharts {
 			}
 		}
 		panel(graphics, font, x, y, w, h, String.format(Locale.ROOT,
-			"SIGHTINGS %,d • PEAK %d", points.size(), peak));
+			"SIGHTINGS • PEAK %d", peak));
 
 		int left = x + 34;
 		int right = x + w - 8;
@@ -171,8 +171,7 @@ final class ActivityCharts {
 		sorted.sort(Comparator
 			.comparingInt((ServerDatabase.PlayerActivity player) -> player.times().size()).reversed()
 			.thenComparing(ServerDatabase.PlayerActivity::name, String.CASE_INSENSITIVE_ORDER));
-		panel(graphics, font, x, y, w, h, String.format(Locale.ROOT,
-			"PLAYER ACTIVITY • %,d SEEN", players.size()));
+		panel(graphics, font, x, y, w, h, "PLAYER ACTIVITY");
 
 		int left = x + 92;
 		int right = x + w - 8;

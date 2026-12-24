@@ -1,6 +1,5 @@
 package com.mcdbbrowser;
 
-import java.util.Locale;
 import java.util.concurrent.CompletionException;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
@@ -116,10 +115,6 @@ public class ActivityScreen extends Screen {
 			graphics.disableScissor();
 		}
 
-		int statusY = this.height - FOOTER_HEIGHT + 10;
-		String text = String.format(Locale.ROOT, "%,d sightings • %,d players seen",
-			this.activity.points().size(), this.activity.players().size());
-		graphics.centeredText(this.font, text, this.width / 2, statusY, GRAY);
 	}
 
 	private boolean overChart(double x, double y) {
