@@ -289,6 +289,9 @@ body.resizing * {
 .historyChart {
   cursor: grab;
   touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .historyChart:active {
@@ -383,6 +386,10 @@ body.resizing * {
   background: var(--field);
   border: 1px solid var(--border);
   cursor: crosshair;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .dailyTip {
@@ -473,14 +480,31 @@ body.resizing * {
 @media (max-width: 800px) {
   .toolbar {
     flex-wrap: wrap;
+    gap: 4px;
+    padding: 4px;
+  }
+
+  .viewTabs {
+    flex: 1 1 100%;
+  }
+
+  .viewTab {
+    padding: 5px 9px;
   }
 
   #search {
     flex: 1 1 100%;
   }
 
+  .toolbar button {
+    min-height: 30px;
+  }
+
   .status {
+    flex: 1 1 100%;
     margin-left: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .split {
@@ -497,9 +521,29 @@ body.resizing * {
   .detailPane {
     flex: 0 0 auto;
     width: 100%;
-    max-height: 26vh;
+    max-height: 45vh;
     min-height: 0;
     border-top: 1px solid var(--border);
+  }
+
+  .dailyInner {
+    padding: 8px;
+  }
+
+  .dailyHead {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+  }
+
+  .dailyTip,
+  .historyTip {
+    max-width: calc(100vw - 24px);
+    white-space: normal;
+  }
+
+  .versionCharts .dailyChart {
+    flex-basis: 100%;
   }
 }
 
@@ -528,6 +572,9 @@ body.resizing * {
 .interactiveChart {
   cursor: grab;
   touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .interactiveChart:active {

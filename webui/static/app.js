@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "54";
+const ASSET_VERSION = "55";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -1286,54 +1286,55 @@ function showTip(text, clientX, clientY) {
   historyTip.textContent = text;
   historyTip.hidden = false;
   const rect = historyEl.getBoundingClientRect();
-  const x = Math.max(4, Math.min(rect.width - 12, clientX - rect.left + 10));
+  const width = historyTip.offsetWidth || 180;
+  const height = historyTip.offsetHeight || 20;
+  const maxX = Math.max(4, rect.width - width - 4);
+  const maxY = Math.max(4, rect.height - height - 4);
+  const x = Math.max(4, Math.min(maxX, clientX - rect.left + 10));
+  const y = Math.max(4, Math.min(maxY, clientY - rect.top - height - 10));
   historyTip.style.left = `${x}px`;
-  historyTip.style.top = `${Math.max(4, clientY - rect.top - 22)}px`;
+  historyTip.style.top = `${y}px`;
 }
 
-serverChart.addEventListener("mousemove", (event) => {
-  if (chartDrag) {
-    hideTip();
-    return;
-  }
+function inspectServerChart(clientX, clientY) {
   if (!serverGeom || !serverGeom.visible.length) {
     hideTip();
     return;
   }
-  const index = lineChartIndexAt(serverChart, serverGeom, event.clientX);
-  if (index === serverGeom.hover) {
-    if (index >= 0) {
-      const point = serverGeom.visible[index];
-      const players = `${point.p} player${Number(point.p) === 1 ? "" : "s"}`;
-      showTip(`${chartTime(point.t)} — ${players}`,
-              event.clientX, event.clientY);
+  const index = lineChartIndexAt(serverChart, serverGeom, clientX);
+  if (index < 0) {
+    if (serverGeom.hover >= 0) {
+      serverGeom.hover = -1;
+      scheduleHistoryChartsRender();
     }
+    hideTip();
     return;
   }
-  serverGeom.hover = index;
-  scheduleHistoryChartsRender();
-  if (index >= 0) {
-    const point = serverGeom.visible[index];
-    const players = `${point.p} player${Number(point.p) === 1 ? "" : "s"}`;
-    showTip(`${chartTime(point.t)} — ${players}`,
-            event.clientX, event.clientY);
-  } else {
-    hideTip();
+  if (index !== serverGeom.hover) {
+    serverGeom.hover = index;
+    scheduleHistoryChartsRender();
   }
-});
+  const point = serverGeom.visible[index];
+  const players = `${point.p} player${Number(point.p) === 1 ? "" : "s"}`;
+  showTip(`${chartTime(point.t)} — ${players}`, clientX, clientY);
+}
 
-playerChart.addEventListener("mousemove", (event) => {
-  if (chartDrag) {
-    hideTip();
-    return;
+function clearServerChartHover() {
+  hideTip();
+  if (serverGeom && serverGeom.hover >= 0) {
+    serverGeom.hover = -1;
+    scheduleHistoryChartsRender();
   }
+}
+
+function inspectPlayerChart(clientX, clientY) {
   if (!playerGeom || !playerGeom.rows.length) {
     hideTip();
     return;
   }
   const rect = playerChart.getBoundingClientRect();
-  const x = event.clientX - rect.left;
-  const y = event.clientY - rect.top;
+  const x = clientX - rect.left;
+  const y = clientY - rect.top;
   if (x < playerGeom.left || x > playerGeom.left + playerGeom.pw) {
     hideTip();
     return;
@@ -1353,79 +1354,220 @@ playerChart.addEventListener("mousemove", (event) => {
       best = time;
     }
   }
-  showTip(`${row.player.name} — ${chartTime(best)}`,
-          event.clientX, event.clientY);
-});
+  showTip(`${row.player.name} — ${chartTime(best)}`, clientX, clientY);
+}
 
-serverChart.addEventListener("mouseleave", () => {
+function clearPlayerChartHover() {
   hideTip();
-  if (serverGeom && serverGeom.hover >= 0) {
-    serverGeom.hover = -1;
-    scheduleHistoryChartsRender();
+}
+
+serverChart.addEventListener("mousemove", (event) => {
+  if (chartDrag) {
+    clearServerChartHover();
+    return;
   }
+  inspectServerChart(event.clientX, event.clientY);
 });
-playerChart.addEventListener("mouseleave", hideTip);
-
-function beginChartDrag(event, canvas, left, right, pan) {
-  if (event.pointerType === "mouse" && event.button !== 0) {
+playerChart.addEventListener("mousemove", (event) => {
+  if (chartDrag) {
+    clearPlayerChartHover();
     return;
   }
-  chartDrag = {
-    pointerId: event.pointerId,
-    lastX: event.clientX,
-    canvas,
-    left,
-    right,
-    pan: pan || panChartPixels,
-  };
-  try {
-    canvas.setPointerCapture(event.pointerId);
-  } catch (error) {
-    // Pointer capture is best-effort.
-  }
-  if (canvas === serverChart && serverGeom) {
-    serverGeom.hover = -1;
-  }
-  hideTip();
-  event.preventDefault();
-}
-
-function moveChartDrag(event) {
-  if (!chartDrag || event.pointerId !== chartDrag.pointerId) {
-    return;
-  }
-  const dx = event.clientX - chartDrag.lastX;
-  chartDrag.lastX = event.clientX;
-  if (Math.abs(dx) >= 0.5) {
-    chartDrag.pan(dx, chartDrag.canvas.clientWidth,
-                  chartDrag.left, chartDrag.right);
-  }
-  event.preventDefault();
-}
-
-function endChartDrag(event) {
-  if (!chartDrag || event.pointerId !== chartDrag.pointerId) {
-    return;
-  }
-  try {
-    chartDrag.canvas.releasePointerCapture(event.pointerId);
-  } catch (error) {
-    // Already released.
-  }
-  chartDrag = null;
-}
+  inspectPlayerChart(event.clientX, event.clientY);
+});
+serverChart.addEventListener("mouseleave", clearServerChartHover);
+playerChart.addEventListener("mouseleave", clearPlayerChartHover);
 
 function attachChartControls(canvas, left, right, handlers = {}) {
   const pan = handlers.pan || panChartPixels;
   const zoom = handlers.zoom || zoomChartAt;
   const reset = handlers.reset || resetChartView;
+  const inspect = handlers.inspect || null;
+  const clearHover = handlers.clearHover || (() => {});
+  const isZoomed = handlers.isZoomed || (() => chartZoomed);
   const leftEdge = () => (typeof left === "function" ? left() : left);
+  const touches = new Map();
+  let pinch = null;
+  let touchGesture = null;
+
+  function capture(id) {
+    try {
+      canvas.setPointerCapture(id);
+    } catch (error) {
+      // Pointer capture is best-effort.
+    }
+  }
+
+  function release(id) {
+    try {
+      canvas.releasePointerCapture(id);
+    } catch (error) {
+      // Already released.
+    }
+  }
+
+  function beginPinch() {
+    const points = Array.from(touches.values());
+    if (points.length < 2) {
+      pinch = null;
+      return;
+    }
+    const a = points[0];
+    const b = points[1];
+    pinch = {
+      dist: Math.hypot(b.x - a.x, b.y - a.y),
+      midX: (a.x + b.x) / 2,
+    };
+  }
+
   canvas.addEventListener("pointerdown", (event) => {
-    beginChartDrag(event, canvas, leftEdge(), right, pan);
+    if (event.pointerType === "mouse") {
+      if (event.button !== 0) {
+        return;
+      }
+      chartDrag = {
+        pointerId: event.pointerId,
+        lastX: event.clientX,
+        canvas,
+        left: leftEdge(),
+        right,
+        pan,
+      };
+      capture(event.pointerId);
+      clearHover();
+      event.preventDefault();
+      return;
+    }
+    event.preventDefault();
+    touches.set(event.pointerId, {
+      x: event.clientX,
+      y: event.clientY,
+    });
+    capture(event.pointerId);
+    if (touches.size === 1) {
+      pinch = null;
+      touchGesture = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        lastX: event.clientX,
+        moved: false,
+      };
+      if (inspect) {
+        inspect(event.clientX, event.clientY);
+      }
+    } else {
+      touchGesture = null;
+      beginPinch();
+      clearHover();
+    }
+  }, { passive: false });
+
+  canvas.addEventListener("pointermove", (event) => {
+    if (event.pointerType === "mouse") {
+      if (!chartDrag || event.pointerId !== chartDrag.pointerId) {
+        return;
+      }
+      const dx = event.clientX - chartDrag.lastX;
+      chartDrag.lastX = event.clientX;
+      if (Math.abs(dx) >= 0.5) {
+        chartDrag.pan(dx, chartDrag.canvas.clientWidth,
+                      chartDrag.left, chartDrag.right);
+      }
+      event.preventDefault();
+      return;
+    }
+    const touch = touches.get(event.pointerId);
+    if (!touch) {
+      return;
+    }
+    touch.x = event.clientX;
+    touch.y = event.clientY;
+    if (touches.size >= 2) {
+      const points = Array.from(touches.values());
+      const a = points[0];
+      const b = points[1];
+      const dist = Math.hypot(b.x - a.x, b.y - a.y);
+      const midX = (a.x + b.x) / 2;
+      if (pinch && pinch.dist > 0 && dist > 0) {
+        const rect = canvas.getBoundingClientRect();
+        const deltaY = 120 * Math.log2(pinch.dist / dist);
+        if (Math.abs(deltaY) > 0.01) {
+          zoom(deltaY, midX - rect.left, canvas.clientWidth,
+               leftEdge(), right);
+        }
+      }
+      pinch = { dist, midX };
+      event.preventDefault();
+      return;
+    }
+    if (!touchGesture || touchGesture.pointerId !== event.pointerId) {
+      event.preventDefault();
+      return;
+    }
+    const dxTotal = event.clientX - touchGesture.startX;
+    const dyTotal = event.clientY - touchGesture.startY;
+    const zoomed = isZoomed();
+    if (!touchGesture.moved &&
+        Math.hypot(dxTotal, dyTotal) > 8) {
+      touchGesture.moved = true;
+      if (zoomed) {
+        clearHover();
+      }
+    }
+    if (touchGesture.moved && zoomed) {
+      const dx = event.clientX - touchGesture.lastX;
+      touchGesture.lastX = event.clientX;
+      if (Math.abs(dx) >= 0.5) {
+        pan(dx, canvas.clientWidth, leftEdge(), right);
+      }
+    } else if (inspect) {
+      inspect(event.clientX, event.clientY);
+    }
+    event.preventDefault();
+  }, { passive: false });
+
+  function endTouch(event) {
+    const touch = touches.get(event.pointerId);
+    if (!touch) {
+      return;
+    }
+    touches.delete(event.pointerId);
+    release(event.pointerId);
+    if (touches.size < 2) {
+      pinch = null;
+    }
+    if (touchGesture && touchGesture.pointerId === event.pointerId) {
+      touchGesture = null;
+    }
+    if (event.type === "pointercancel" && touches.size === 0) {
+      clearHover();
+    }
+  }
+
+  canvas.addEventListener("pointerup", (event) => {
+    if (event.pointerType === "mouse") {
+      if (!chartDrag || event.pointerId !== chartDrag.pointerId) {
+        return;
+      }
+      release(event.pointerId);
+      chartDrag = null;
+      return;
+    }
+    endTouch(event);
+    event.preventDefault();
+  }, { passive: false });
+  canvas.addEventListener("pointercancel", (event) => {
+    if (event.pointerType === "mouse") {
+      if (!chartDrag || event.pointerId !== chartDrag.pointerId) {
+        return;
+      }
+      release(event.pointerId);
+      chartDrag = null;
+      return;
+    }
+    endTouch(event);
   });
-  canvas.addEventListener("pointermove", moveChartDrag);
-  canvas.addEventListener("pointerup", endChartDrag);
-  canvas.addEventListener("pointercancel", endChartDrag);
   canvas.addEventListener("wheel", (event) => {
     event.preventDefault();
     const rect = canvas.getBoundingClientRect();
@@ -1438,18 +1580,61 @@ function attachChartControls(canvas, left, right, handlers = {}) {
   });
 }
 
-attachChartControls(serverChart, () => (serverGeom ? serverGeom.left : 40), 8);
-attachChartControls(playerChart, 92, 8);
+// Touch inspection for charts that do not pan or zoom (bars and pie slices).
+function attachTouchHover(canvas, inspect, clearHover) {
+  let activeId = null;
+  canvas.addEventListener("pointerdown", (event) => {
+    if (event.pointerType === "mouse") {
+      return;
+    }
+    activeId = event.pointerId;
+    inspect(event.clientX, event.clientY);
+  });
+  canvas.addEventListener("pointermove", (event) => {
+    if (activeId !== event.pointerId) {
+      return;
+    }
+    inspect(event.clientX, event.clientY);
+  });
+  const finish = (event) => {
+    if (activeId !== event.pointerId) {
+      return;
+    }
+    if (event.type === "pointercancel") {
+      clearHover();
+    }
+    activeId = null;
+  };
+  canvas.addEventListener("pointerup", finish);
+  canvas.addEventListener("pointercancel", finish);
+}
+
+attachChartControls(serverChart, () => (serverGeom ? serverGeom.left : 40), 8, {
+  inspect: inspectServerChart,
+  clearHover: clearServerChartHover,
+  isZoomed: () => chartZoomed,
+});
+attachChartControls(playerChart, 92, 8, {
+  inspect: inspectPlayerChart,
+  clearHover: clearPlayerChartHover,
+  isZoomed: () => chartZoomed,
+});
 attachChartControls(onlineChart, () => (onlineGeom ? onlineGeom.left : 64), 14, {
   pan: onlinePan,
   zoom: onlineZoom,
   reset: resetOnlineView,
+  inspect: inspectOnlineChart,
+  clearHover: clearOnlineChartHover,
+  isZoomed: () => onlineRange.zoomed,
 });
 attachChartControls(versionHistoryChart,
                     () => (versionHistoryGeom ? versionHistoryGeom.left : 64), 14, {
   pan: versionHistoryPan,
   zoom: versionHistoryZoom,
   reset: resetVersionHistoryView,
+  inspect: inspectVersionHistoryChart,
+  clearHover: clearVersionHistoryChartHover,
+  isZoomed: () => versionHistoryRange.zoomed,
 });
 resetZoomBtn.addEventListener("click", resetChartView);
 onlineResetZoom.addEventListener("click", resetOnlineView);
@@ -1701,6 +1886,18 @@ function drawDailyChart() {
     const y = top + ph - barH;
     ctx.fillStyle = i === hover ? CHART_COLORS[2] : CHART_COLORS[0];
     ctx.fillRect(x, y, barW, barH);
+  }
+
+  if (hover >= 0 && hover < points.length) {
+    const x = left + (hover + 0.5) * slot;
+    ctx.strokeStyle = text;
+    ctx.globalAlpha = 0.35;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x + 0.5, top);
+    ctx.lineTo(x + 0.5, top + ph);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
   }
 
   const labelWidth = dailyHourly ? 100 : 64;
@@ -2956,118 +3153,148 @@ versionsPieTab.addEventListener("click", () => {
   updateVersionsStatus();
 });
 
-dailyChart.addEventListener("mousemove", (event) => {
+function inspectDailyChart(clientX, clientY) {
   if (!dailyGeom) {
     return;
   }
-  const index = dailyIndexAt(event.clientX);
-  if (index === dailyGeom.hover) {
-    if (index >= 0) {
-      showDailyTip(index, event.clientX, event.clientY);
+  const index = dailyIndexAt(clientX);
+  if (index < 0) {
+    if (dailyGeom.hover >= 0) {
+      dailyGeom.hover = -1;
+      scheduleDailyRender();
     }
+    dailyTip.hidden = true;
     return;
   }
-  dailyGeom.hover = index;
-  scheduleDailyRender();
-  if (index >= 0) {
-    showDailyTip(index, event.clientX, event.clientY);
-  } else {
-    dailyTip.hidden = true;
+  if (index !== dailyGeom.hover) {
+    dailyGeom.hover = index;
+    scheduleDailyRender();
   }
-});
+  showDailyTip(index, clientX, clientY);
+}
 
-dailyChart.addEventListener("mouseleave", () => {
+function clearDailyChartHover() {
   dailyTip.hidden = true;
   if (dailyGeom && dailyGeom.hover >= 0) {
     dailyGeom.hover = -1;
     scheduleDailyRender();
   }
-});
+}
 
-onlineChart.addEventListener("mousemove", (event) => {
+dailyChart.addEventListener("mousemove", (event) => {
+  inspectDailyChart(event.clientX, event.clientY);
+});
+dailyChart.addEventListener("mouseleave", clearDailyChartHover);
+attachTouchHover(dailyChart, inspectDailyChart, clearDailyChartHover);
+
+function inspectOnlineChart(clientX, clientY) {
   if (!onlineGeom) {
     return;
   }
-  const index = lineChartIndexAt(onlineChart, onlineGeom, event.clientX);
-  if (index === onlineGeom.hover) {
-    if (index >= 0) {
-      showOnlineTip(index, event.clientX, event.clientY);
+  const index = lineChartIndexAt(onlineChart, onlineGeom, clientX);
+  if (index < 0) {
+    if (onlineGeom.hover >= 0) {
+      onlineGeom.hover = -1;
+      scheduleOnlineRender();
     }
+    onlineTip.hidden = true;
     return;
   }
-  onlineGeom.hover = index;
-  scheduleOnlineRender();
-  if (index >= 0) {
-    showOnlineTip(index, event.clientX, event.clientY);
-  } else {
-    onlineTip.hidden = true;
+  if (index !== onlineGeom.hover) {
+    onlineGeom.hover = index;
+    scheduleOnlineRender();
   }
-});
+  showOnlineTip(index, clientX, clientY);
+}
 
-onlineChart.addEventListener("mouseleave", () => {
+function clearOnlineChartHover() {
   onlineTip.hidden = true;
   if (onlineGeom && onlineGeom.hover >= 0) {
     onlineGeom.hover = -1;
     scheduleOnlineRender();
   }
-});
+}
 
-versionHistoryChart.addEventListener("mousemove", (event) => {
+onlineChart.addEventListener("mousemove", (event) => {
+  if (chartDrag) {
+    clearOnlineChartHover();
+    return;
+  }
+  inspectOnlineChart(event.clientX, event.clientY);
+});
+onlineChart.addEventListener("mouseleave", clearOnlineChartHover);
+
+function inspectVersionHistoryChart(clientX, clientY) {
   if (!versionHistoryGeom) {
     return;
   }
-  const index = versionHistoryIndexAt(event.clientX);
-  if (index === versionHistoryGeom.hover) {
-    if (index >= 0) {
-      showVersionHistoryTip(index, event.clientX, event.clientY);
+  const index = versionHistoryIndexAt(clientX);
+  if (index < 0) {
+    if (versionHistoryGeom.hover >= 0) {
+      versionHistoryGeom.hover = -1;
+      scheduleVersionRender();
     }
+    versionHistoryTip.hidden = true;
     return;
   }
-  versionHistoryGeom.hover = index;
-  scheduleVersionRender();
-  if (index >= 0) {
-    showVersionHistoryTip(index, event.clientX, event.clientY);
-  } else {
-    versionHistoryTip.hidden = true;
+  if (index !== versionHistoryGeom.hover) {
+    versionHistoryGeom.hover = index;
+    scheduleVersionRender();
   }
-});
+  showVersionHistoryTip(index, clientX, clientY);
+}
 
-versionHistoryChart.addEventListener("mouseleave", () => {
+function clearVersionHistoryChartHover() {
   versionHistoryTip.hidden = true;
   if (versionHistoryGeom && versionHistoryGeom.hover >= 0) {
     versionHistoryGeom.hover = -1;
     scheduleVersionRender();
   }
-});
+}
 
-versionChart.addEventListener("mousemove", (event) => {
+versionHistoryChart.addEventListener("mousemove", (event) => {
+  if (chartDrag) {
+    clearVersionHistoryChartHover();
+    return;
+  }
+  inspectVersionHistoryChart(event.clientX, event.clientY);
+});
+versionHistoryChart.addEventListener("mouseleave", clearVersionHistoryChartHover);
+
+function inspectVersionChart(clientX, clientY) {
   if (!versionGeom) {
     return;
   }
   const index = versionIndexAt(
-    versionChart, versionGeom, event.clientX, event.clientY);
-  if (index === versionGeom.hover) {
-    if (index >= 0) {
-      showVersionTip(versionGeom, index, event.clientX, event.clientY);
+    versionChart, versionGeom, clientX, clientY);
+  if (index < 0) {
+    if (versionGeom.hover >= 0) {
+      versionGeom.hover = -1;
+      scheduleVersionRender();
     }
+    versionTip.hidden = true;
     return;
   }
-  versionGeom.hover = index;
-  scheduleVersionRender();
-  if (index >= 0) {
-    showVersionTip(versionGeom, index, event.clientX, event.clientY);
-  } else {
-    versionTip.hidden = true;
+  if (index !== versionGeom.hover) {
+    versionGeom.hover = index;
+    scheduleVersionRender();
   }
-});
+  showVersionTip(versionGeom, index, clientX, clientY);
+}
 
-versionChart.addEventListener("mouseleave", () => {
+function clearVersionChartHover() {
   versionTip.hidden = true;
   if (versionGeom && versionGeom.hover >= 0) {
     versionGeom.hover = -1;
     scheduleVersionRender();
   }
+}
+
+versionChart.addEventListener("mousemove", (event) => {
+  inspectVersionChart(event.clientX, event.clientY);
 });
+versionChart.addEventListener("mouseleave", clearVersionChartHover);
+attachTouchHover(versionChart, inspectVersionChart, clearVersionChartHover);
 
 versionChart.addEventListener("click", (event) => {
   if (!versionGeom) {
@@ -3090,36 +3317,41 @@ versionChart.addEventListener("click", (event) => {
   }
 });
 
-versionOtherChart.addEventListener("mousemove", (event) => {
+function inspectVersionOtherChart(clientX, clientY) {
   if (!versionOtherGeom) {
     return;
   }
   const index = versionIndexAt(
-    versionOtherChart, versionOtherGeom, event.clientX, event.clientY);
-  if (index === versionOtherGeom.hover) {
-    if (index >= 0) {
-      showVersionTip(
-        versionOtherGeom, index, event.clientX, event.clientY);
+    versionOtherChart, versionOtherGeom, clientX, clientY);
+  if (index < 0) {
+    if (versionOtherGeom.hover >= 0) {
+      versionOtherGeom.hover = -1;
+      scheduleVersionRender();
     }
+    versionTip.hidden = true;
     return;
   }
-  versionOtherGeom.hover = index;
-  scheduleVersionRender();
-  if (index >= 0) {
-    showVersionTip(
-      versionOtherGeom, index, event.clientX, event.clientY);
-  } else {
-    versionTip.hidden = true;
+  if (index !== versionOtherGeom.hover) {
+    versionOtherGeom.hover = index;
+    scheduleVersionRender();
   }
-});
+  showVersionTip(versionOtherGeom, index, clientX, clientY);
+}
 
-versionOtherChart.addEventListener("mouseleave", () => {
+function clearVersionOtherChartHover() {
   versionTip.hidden = true;
   if (versionOtherGeom && versionOtherGeom.hover >= 0) {
     versionOtherGeom.hover = -1;
     scheduleVersionRender();
   }
+}
+
+versionOtherChart.addEventListener("mousemove", (event) => {
+  inspectVersionOtherChart(event.clientX, event.clientY);
 });
+versionOtherChart.addEventListener("mouseleave", clearVersionOtherChartHover);
+attachTouchHover(versionOtherChart, inspectVersionOtherChart,
+                 clearVersionOtherChartHover);
 
 versionOtherChart.addEventListener("click", (event) => {
   if (!versionOtherGeom) {

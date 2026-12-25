@@ -691,9 +691,10 @@ history above the detail text: a shaded player-count line scaled from zero
 with a hover guide and orange marker on the closest sample, then one row per
 player showing when that player was sampled online. Sightings without a
 recorded player count are not chart samples and are omitted. The initial
-window is the most recent 48 hours of data. Scroll the graph to zoom, drag
-to pan, and double-click (or **Show all**) to see the full range. Points are
-local 12-hour time; storage stays UTC epoch.
+window is the most recent 48 hours of data. Use the mouse wheel or a pinch
+gesture to zoom, drag or swipe while zoomed to pan, touch/hover a point for
+its exact value, and double-click (or **Show all**) to see the full range.
+Points are local 12-hour time; storage stays UTC epoch.
 
 ### Searching
 
