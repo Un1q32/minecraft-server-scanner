@@ -42,7 +42,7 @@ separated -- e.g. "1.0.0.0/8, AS13335, mc.example.com".
                                     VACUUM to reclaim space
   mcscan.py --continuous            shared work-queue continuous scan
   mcscan.py --continuous --ramdb    same, but keep findings in memory and
-                                    upload them each sync (no local DB writes)
+                                    upload them after each batch (no local DB writes)
   mcscan.py --local-continuous      standalone local continuous scan
   mcscan.py --whitelist-loop        slow forever whitelist filler for online
                                     DB servers with no whitelist verdict
@@ -1014,6 +1014,9 @@ def cmd_continuous(args):
     except Exception as exc:
         print(f"error: could not load continuous mode: {exc}")
         return 1
+    sync_every_arg = getattr(args, "sync_every", None)
+    sync_every = (continuous.DEFAULT_SYNC_EVERY
+                  if sync_every_arg is None else int(sync_every_arg))
     if getattr(args, "revive_offline", False):
         backend = getattr(args, "backend", "auto")
         if backend in ("auto", "minescan"):
@@ -1022,7 +1025,7 @@ def cmd_continuous(args):
             rate=args.rate,
             wait=args.wait,
             scan_duration=getattr(args, "scan_duration", 300),
-            sync_every=getattr(args, "sync_every", 300),
+            sync_every=sync_every,
             backend=backend,
             stop_event=_CLI_STOP,
             max_rounds=getattr(args, "rounds", None),
@@ -1050,11 +1053,14 @@ def cmd_continuous(args):
               "mode); --local-continuous/--high-res need a local database")
         return 2
     if not local_mode:
+        queue_sync = sync_every
+        if ramdb and sync_every_arg is None:
+            queue_sync = 0
         return continuous.run_shared_queue(
             rate=args.rate,
             wait=args.wait,
             scan_duration=getattr(args, "scan_duration", 300),
-            sync_every=getattr(args, "sync_every", 300),
+            sync_every=queue_sync,
             state_path=getattr(args, "state_file", "strategies.json"),
             backend=args.backend,
             stop_event=_CLI_STOP,
@@ -1068,7 +1074,7 @@ def cmd_continuous(args):
         rate=args.rate,
         wait=args.wait,
         scan_duration=getattr(args, "scan_duration", 300),
-        sync_every=getattr(args, "sync_every", 300),
+        sync_every=sync_every,
         state_path=getattr(args, "state_file", "strategies.json"),
         backend=args.backend,
         strategies=strategies,
@@ -1205,9 +1211,12 @@ def cmd_whitelist_loop(args):
     except Exception as exc:
         print(f"error: could not load whitelist loop: {exc}")
         return 1
+    sync_every = getattr(args, "sync_every", None)
+    if sync_every is None:
+        sync_every = continuous.DEFAULT_SYNC_EVERY
     return continuous.run_whitelist_loop(
         interval=getattr(args, "whitelist_interval", 5.0),
-        sync_every=getattr(args, "sync_every", 300),
+        sync_every=sync_every,
         stop_event=_CLI_STOP,
         max_checks=getattr(args, "rounds", None))
 
@@ -1341,9 +1350,10 @@ def main(argv=None):
         help="time box per scan round in --continuous/--revive-offline "
              "(default: 300)")
     parser.add_argument(
-        "--sync-every", type=int, default=300, metavar="SECS",
+        "--sync-every", type=int, default=None, metavar="SECS",
         help="shared-DB sync cadence in --continuous, --revive-offline and "
-             "--whitelist-loop (default: 300)")
+             "--whitelist-loop (default: 300; --ramdb uploads after every "
+             "batch unless set)")
     parser.add_argument(
         "--state-file", default="strategies.json", metavar="FILE",
         help="strategy score file for --continuous "
@@ -1379,9 +1389,9 @@ def main(argv=None):
              "is stored in continuous_node_id next to --state-file")
     parser.add_argument(
         "--ramdb", action="store_true",
-        help="--continuous: buffer findings in memory and upload them to the "
-             "shared database on each sync instead of writing to a local "
-             "database (lower disk/SQLite overhead on slow systems)")
+        help="--continuous: buffer findings in memory and upload them after "
+             "each batch instead of writing to a local database (lower "
+             "disk/SQLite overhead on slow systems)")
     parser.add_argument(
         "--rounds", type=int, default=None, metavar="N",
         help="--continuous/--revive-offline: stop after N rounds; "

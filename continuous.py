@@ -1724,13 +1724,19 @@ def _work_queue_sync(url, token):
 
 
 def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
-                     sync_every=DEFAULT_SYNC_EVERY,
+                     sync_every=None,
                      state_path="strategies.json", backend="auto",
                      stop_event=None, max_rounds=None, node_id=None,
                      cracked_recheck=True,
                      cracked_recheck_batch=DEFAULT_CRACKED_RECHECK_BATCH,
                      ramdb=False):
     """Continuous mode using dbserver-generated shared work items."""
+    if sync_every is None:
+        sync_every = 0 if ramdb else DEFAULT_SYNC_EVERY
+    try:
+        sync_every = max(0, int(sync_every))
+    except Exception:
+        sync_every = 0 if ramdb else DEFAULT_SYNC_EVERY
     try:
         cfg = scanner.netdb_load_config()
         url = (cfg.get("url", "") or "").strip()
@@ -1773,6 +1779,14 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
           f"{' ramdb' if ramdb else ''}", flush=True)
     ram_findings = {}
     ram_failures = set()
+
+    def sync_due(now):
+        # --ramdb defaults to syncing after every batch/queue poll instead of
+        # waiting for the regular shared-DB sync cadence.
+        if ramdb and sync_every <= 0:
+            return True
+        return bool(sync_every and (last_sync == 0.0
+                                    or now - last_sync >= sync_every))
 
     def store_ram(results, strategy, kind, elapsed):
         if not ramdb or not results:
@@ -1915,8 +1929,7 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                           f"({kind_note or 'empty'}); waiting "
                           f"{WORK_POLL_SECONDS:g}s", flush=True)
                     last_wait_log = now
-                if sync_every and (last_sync == 0.0
-                                   or now - last_sync >= sync_every):
+                if sync_due(now):
                     if ramdb:
                         upload_ram()
                     else:
@@ -2238,8 +2251,7 @@ def run_shared_queue(*, rate, wait, scan_duration=DEFAULT_SCAN_DURATION,
                       f"{batch_counts['revived']} revived", flush=True)
             rounds += 1
             now = time.time()
-            if sync_every and (last_sync == 0.0
-                               or now - last_sync >= sync_every):
+            if sync_due(now):
                 if ramdb:
                     upload_ram()
                 else:

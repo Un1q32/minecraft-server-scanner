@@ -641,11 +641,14 @@ stable identity per machine (the default is `continuous_node_id` next to
 `--state-file`).
 
 On low-end nodes, `--ramdb` keeps findings in memory and uploads them to the
-DB server on each `--sync-every` interval instead of writing them to a local
-`servers.db`. The buffer is cleared after a successful upload. The server
-derives new/updated/revived counts from the upload, updates discovery
-strategy scores, and no large local database is needed. Failed rescans of
-known servers are uploaded too, so the server can mark them offline.
+DB server after every batch instead of writing them to a local `servers.db`.
+It also uploads whenever idle or shutting down, so findings do not sit in
+memory waiting for the default 300-second sync interval. Set `--sync-every`
+explicitly to batch uploads on a cadence instead. The buffer is cleared after
+a successful upload. The server derives new/updated/revived counts from the
+upload, updates discovery strategy scores, and no large local database is
+needed. Failed rescans of known servers are uploaded too, so the server can
+mark them offline.
 `--ramdb` applies only to `--continuous`; `--local-continuous` and
 `--high-res` still need the local database for scheduling.
 
