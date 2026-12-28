@@ -62,7 +62,8 @@ gzip is the fallback).
 
 * ``POST /api/work/complete`` ``{"node": "<id>", "ids": [...]}``
   marks claimed items complete; block/slash16 coverage updates the shared
-  ``block_rescan`` table.
+  ``block_rescan`` table and completed slash0 ``/15`` items update the
+  shared ``slash0_blocks`` last-scanned table.
 
 * ``POST /api/work/release`` ``{"node": "<id>", "ids": [...]}``
   returns unprocessed claimed items to the queue.
@@ -233,6 +234,9 @@ WORK_BLOCK_GROUP = 32           # /20 blocks packed into one work item
 WORK_DISCOVERY_BATCH = 256      # discovery items per generation pass
 WORK_DISCOVERY_GROUP = 1        # specs packed into one discovery item
 WORK_ITEM_MAX_PROBES = 200000   # split larger ranges into multiple items
+SLASH0_BLOCK_PREFIX = 15        # slash0 scheduling unit: one IPv4 /15 block
+SLASH0_BLOCK_SHIFT = 32 - SLASH0_BLOCK_PREFIX
+SLASH0_BLOCK_COUNT = 1 << SLASH0_BLOCK_PREFIX
 MAX_RAM_FINDINGS = 20000        # per in-memory upload request
 WORK_SCORE_DEFAULT = 1_000_000  # never scored yet, like local StrategyPicker
 WORK_SCORE_EXPLORE = 0.10       # random strategy share
@@ -267,6 +271,131 @@ def _work_carve(specs):
         return continuous._carve(specs)
     except Exception:
         return list(specs or [])
+
+
+def _work_init_slash0_blocks(con):
+    """Keep one persistent row for every /15 block in IPv4 space."""
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS slash0_blocks ("
+        " block INTEGER PRIMARY KEY,"
+        " last_scanned INTEGER NOT NULL DEFAULT 0"
+        ") WITHOUT ROWID")
+    count = con.execute("SELECT COUNT(*) FROM slash0_blocks").fetchone()[0] or 0
+    if count < SLASH0_BLOCK_COUNT:
+        con.executemany(
+            "INSERT OR IGNORE INTO slash0_blocks(block, last_scanned)"
+            " VALUES (?, 0)",
+            ((block,) for block in range(SLASH0_BLOCK_COUNT)))
+
+
+def _work_slash0_cidr(block):
+    return str(ipaddress.IPv4Network(
+        (int(block) << SLASH0_BLOCK_SHIFT, SLASH0_BLOCK_PREFIX)))
+
+
+def _work_slash0_block_from_spec(spec):
+    try:
+        net = ipaddress.ip_network(str(spec or "").strip(), strict=False)
+        if net.version == 4 and net.prefixlen == SLASH0_BLOCK_PREFIX:
+            return int(net.network_address) >> SLASH0_BLOCK_SHIFT
+    except Exception:
+        pass
+    return None
+
+
+def _work_excluded_slash0_blocks():
+    """Set of /15 block keys fully covered by exclude.conf."""
+    try:
+        import scanner
+        intervals = scanner._load_exclude_state().get("intervals") or []
+    except Exception:
+        return set()
+    excluded = set()
+    shift = SLASH0_BLOCK_SHIFT
+    for raw in intervals:
+        try:
+            start, end = int(raw[0]), int(raw[1])
+        except Exception:
+            continue
+        first = start >> shift
+        last = end >> shift
+        if last < 0 or first >= SLASH0_BLOCK_COUNT:
+            continue
+        first = max(0, first)
+        last = min(SLASH0_BLOCK_COUNT - 1, last)
+        if first == last:
+            if (start <= (first << shift)
+                    and end >= ((first + 1) << shift) - 1):
+                excluded.add(first)
+            continue
+        if start <= (first << shift):
+            excluded.add(first)
+        if end >= ((last + 1) << shift) - 1:
+            excluded.add(last)
+        if last > first + 1:
+            excluded.update(range(first + 1, last))
+    return excluded
+
+
+def _work_mark_slash0_scanned(db_path, blocks):
+    blocks = sorted({int(block) for block in blocks or ()
+                     if 0 <= int(block) < SLASH0_BLOCK_COUNT})
+    if not blocks:
+        return
+    stamp = int(_utcnow())
+    with _db_lock:
+        con = db_connect(db_path)
+        try:
+            _work_init_slash0_blocks(con)
+            con.executemany(
+                "UPDATE slash0_blocks SET last_scanned=?"
+                " WHERE block=?",
+                ((stamp, block) for block in blocks))
+            con.commit()
+        finally:
+            con.close()
+
+
+def _work_generate_slash0(db_path, ports):
+    """Queue the least-recently-scanned allowed /15 blocks."""
+    try:
+        con = db_connect(db_path)
+        try:
+            _work_init_slash0_blocks(con)
+            con.commit()
+            candidates = [int(row[0]) for row in con.execute(
+                "SELECT block FROM slash0_blocks"
+                " ORDER BY last_scanned ASC, block ASC")]
+        finally:
+            con.close()
+    except Exception as exc:
+        print(f"work queue: could not load slash0 blocks: {exc}",
+              file=sys.stderr, flush=True)
+        return 0
+    excluded = _work_excluded_slash0_blocks()
+    with _work_lock:
+        active = set()
+        for item in _work_items.values():
+            if (item["kind"] == "discovery"
+                    and item.get("strategy") == "slash0"):
+                for spec in item.get("specs") or ():
+                    block = _work_slash0_block_from_spec(spec)
+                    if block is not None:
+                        active.add(block)
+    added = 0
+    for block in candidates:
+        if block in excluded or block in active:
+            continue
+        if _work_enqueue("discovery", [_work_slash0_cidr(block)], ports,
+                         strategy="slash0", priority=2):
+            added += 1
+            active.add(block)
+            if added >= WORK_DISCOVERY_BATCH:
+                break
+    if not added and len(excluded) >= SLASH0_BLOCK_COUNT:
+        print("work queue: discovery slash0 has no allowed ranges after "
+              "exclude.conf; skipping", flush=True)
+    return added
 
 
 def _work_probe_estimate(specs, ports):
@@ -639,28 +768,6 @@ def _work_score_update(db_path, strategy, new, new_def, revived, elapsed):
           f"{elapsed:.1f}s)", flush=True)
 
 
-def _work_random_slash0_spec(ports):
-    """One random IPv4 chunk sized like ``_work_specs`` would split a /0.
-
-    Used for slash0 so the queue samples the whole address space instead of
-    handing out 0.0.0.0/0 in order (which always starts at the same /8s).
-    Returns None when the chunk is fully covered by exclude.conf.
-    """
-    max_hosts = max(1, WORK_ITEM_MAX_PROBES // max(1, len(ports or [25565])))
-    prefix = 0
-    while prefix < 32 and (1 << (32 - prefix)) > max_hosts:
-        prefix += 1
-    if prefix >= 32:
-        key = random.getrandbits(32)
-        spec = f"{ipaddress.IPv4Address(key)}/32"
-    else:
-        key = random.getrandbits(prefix)
-        spec = str(ipaddress.IPv4Network((key << (32 - prefix), prefix)))
-    # Partially excluded chunks are still queued; masscan gets --excludefile
-    # and the Python backend carves them before scanning.
-    return spec if _work_carve([spec]) else None
-
-
 def _work_generate_discovery(db_path, rows, ports):
     try:
         import continuous
@@ -677,6 +784,12 @@ def _work_generate_discovery(db_path, rows, ports):
         ranges, scan_ports = continuous.STRATEGIES[name](rows, ports)
     except Exception:
         return 0
+    if name == "slash0":
+        added = _work_generate_slash0(db_path, scan_ports)
+        if added:
+            print(f"work queue: discovery {name} score={score} "
+                  f"items={added} (oldest /15 blocks)", flush=True)
+        return added
     raw_ranges = ranges
     ranges = _work_carve(ranges)
     if not ranges:
@@ -685,25 +798,6 @@ def _work_generate_discovery(db_path, rows, ports):
                   f"after exclude.conf; skipping", flush=True)
         return 0
     added = 0
-    if name == "slash0":
-        # Hand out random chunks across the whole IPv4 space. Sequential
-        # /15 chunks always start in the same low /8s, so with only a few
-        # nodes the queue never reaches most of the address space before the
-        # strategy picker moves on.
-        attempts = 0
-        max_attempts = WORK_DISCOVERY_BATCH * 8
-        while added < WORK_DISCOVERY_BATCH and attempts < max_attempts:
-            attempts += 1
-            spec = _work_random_slash0_spec(scan_ports)
-            if spec is None:
-                continue
-            if _work_enqueue("discovery", [spec], scan_ports,
-                             strategy=name, priority=2):
-                added += 1
-        if added:
-            print(f"work queue: discovery {name} score={score} "
-                  f"items={added} (random chunks)", flush=True)
-        return added
     batch = []
     for spec in ranges:
         for chunk in _work_specs(spec, scan_ports):
@@ -823,6 +917,7 @@ def claim_work(db_path, node, limit=32, max_ranges=None, max_probes=None):
 
 def complete_work(db_path, node, ids, scores=None):
     done = []
+    slash0_done = []
     with _work_lock:
         now = _utcnow()
         for raw in ids or []:
@@ -839,7 +934,14 @@ def complete_work(db_path, node, ids, scores=None):
             _work_items.pop(key, None)
             _work_by_id.pop(item_id, None)
             _work_recent[key] = now + WORK_RECENT.get(item["kind"], 600)
-            done.append((item["kind"], list(item["specs"])))
+            specs = list(item["specs"])
+            done.append((item["kind"], specs))
+            if (item["kind"] == "discovery"
+                    and item.get("strategy") == "slash0"):
+                for spec in specs:
+                    block = _work_slash0_block_from_spec(spec)
+                    if block is not None:
+                        slash0_done.append(block)
     for report in scores or []:
         if not isinstance(report, dict):
             continue
@@ -866,6 +968,12 @@ def complete_work(db_path, node, ids, scores=None):
             _work_mark_block_coverage(db_path, covered)
         except Exception as exc:
             print(f"work queue coverage update failed: {exc}",
+                  file=sys.stderr, flush=True)
+    if slash0_done:
+        try:
+            _work_mark_slash0_scanned(db_path, slash0_done)
+        except Exception as exc:
+            print(f"work queue slash0 scan tracking failed: {exc}",
                   file=sys.stderr, flush=True)
     return len(done)
 
@@ -1017,6 +1125,7 @@ def init_db(db_path):
             " prefix TEXT PRIMARY KEY,"
             " last_rescanned INTEGER NOT NULL DEFAULT 0"
             ") WITHOUT ROWID")
+        _work_init_slash0_blocks(con)
         base = db_format.base_table(con)
         # Transport cursor for sync: every insert/change gets a fresh seq, so
         # clients page by seq (not wall-clock) and can never miss rows that

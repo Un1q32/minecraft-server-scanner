@@ -599,9 +599,13 @@ in-memory queue items:
 - **rescan** items: exact servers whose last-seen age makes them due;
 - **discovery** items: ranges from the server-side scored strategy picker.
 
-`slash0` discovery work is handed out as random chunks across the whole
-IPv4 space rather than sequential ranges, so a small number of nodes still
-samples the entire space instead of repeatedly scanning the first `/8`s.
+`slash0` discovery work tracks every `/15` block in IPv4 space in the shared
+`slash0_blocks` table and hands out the block whose `last_scanned` time is
+oldest (never-scanned blocks first) instead of random chunks. A block is
+marked scanned when its work item completes, so a small number of nodes walk
+through the whole space and then cycle back to the least-recently-scanned
+blocks. Blocks fully covered by `exclude.conf` are skipped, so exclusions do
+not stall generation or get handed out repeatedly.
 
 A node claims a batch with a lease, scans those items, and reports them
 complete. If it crashes or stops, the lease expires and the items return to
@@ -609,6 +613,8 @@ the queue. Claims are sized to roughly the node's `rate × scan_duration`
 probe budget, so a fast masscan node gets several minutes of work per claim.
 
 Queue generation follows the same coverage rules as local mode:
+- `/15` slash0 blocks use the shared `slash0_blocks` table and oldest-first
+  ordering;
 - `/20` blocks use the shared `block_rescan` table and the six-hour cooldown;
 - completed slash16-style discovery work marks the covered `/20` blocks;
 - rescan work is generated from the shared `last_seen` values, not each
@@ -636,9 +642,10 @@ The ports used for server-generated discovery and block sweeps come from
 `dbserver.py --work-ports` (default `25565`).
 
 The shared queue is in memory on dbserver. Restarting dbserver drops pending
-work; nodes regenerate it on their next claim. Use `--node-id ID` to keep a
-stable identity per machine (the default is `continuous_node_id` next to
-`--state-file`).
+work; nodes regenerate it on their next claim (slash0 `/15` scan history and
+`/20` block coverage live in `servers.db` and persist). Use `--node-id ID` to
+keep a stable identity per machine (the default is `continuous_node_id` next
+to `--state-file`).
 
 On low-end nodes, `--ramdb` keeps findings in memory and uploads them to the
 DB server after every batch instead of writing them to a local `servers.db`.
