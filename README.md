@@ -733,11 +733,12 @@ whitelist, so search input cannot change the query shape.
 The **New / day** tab graphs how many servers were first seen on each US
 Eastern day (DST-aware). Missing days are drawn as zero, and hovering a bar
 shows its exact count. Data before 2026-12-02 is omitted because earlier
-`first_seen` values contain a one-day spike that dominates the chart. Tick
-**Per hour** to switch the same data to hourly bars (the most recent 14
-days, zero-filled); hovering shows the Eastern hour and count. It
-uses the same durable `first_seen` value as the table, so discovery counts
-stay accurate even after old activity history is thinned.
+`first_seen` values contain a one-day spike that dominates the chart. Use
+the view selector to switch to hourly bars (the most recent 14 days,
+zero-filled), or trailing **3 hour average** / **6 hour average** hourly
+rates; hovering shows the Eastern time and value. It uses the same durable
+`first_seen` value as the table, so discovery counts stay accurate even
+after old activity history is thinned.
 
 The **Online / hour** tab graphs the shared server's hourly snapshots of
 how many known servers were marked online and the total server count. The

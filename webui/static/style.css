@@ -49,7 +49,8 @@ body {
 }
 
 input,
-button {
+button,
+select {
   font: inherit;
   color: var(--fg);
   background: var(--field);

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MC Server DB</title>
-  <link rel="stylesheet" href="style.css?v=41">
+  <link rel="stylesheet" href="style.css?v=42">
 </head>
 <body>
   <header class="toolbar">
@@ -63,8 +63,12 @@
       <div class="dailyHead">
         <div id="dailyTitle" class="dailyTitle">NEW SERVERS FOUND PER DAY</div>
         <label class="dailyToggle">
-          <input id="dailyHourly" type="checkbox">
-          Per hour
+          <select id="dailyMode" aria-label="New server graph mode">
+            <option value="day">Per day</option>
+            <option value="hour">1 hour</option>
+            <option value="3h">3 hour avg</option>
+            <option value="6h">6 hour avg</option>
+          </select>
         </label>
       </div>
       <div class="dailyCanvasWrap">
@@ -139,6 +143,6 @@
 
   <script src="core.js?v=51"></script>
   <script src="fzstd.js?v=12"></script>
-  <script src="app.js?v=57"></script>
+  <script src="app.js?v=58"></script>
 </body>
 </html>

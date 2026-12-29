@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "56";
+const ASSET_VERSION = "57";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -85,7 +85,7 @@ const dailyChart = document.getElementById("dailyChart");
 const dailyTip = document.getElementById("dailyTip");
 const dailyEmpty = document.getElementById("dailyEmpty");
 const dailyTitle = document.getElementById("dailyTitle");
-const dailyHourlyToggle = document.getElementById("dailyHourly");
+const dailyModeSelect = document.getElementById("dailyMode");
 const onlineView = document.getElementById("onlineView");
 const onlineChart = document.getElementById("onlineChart");
 const onlineTip = document.getElementById("onlineTip");
@@ -141,7 +141,7 @@ let chartRenderPending = false;
 let historyChartsPending = false;
 let currentView = "table";
 let dailyData = null;
-let dailyHourly = false;
+let dailyMode = "day";
 let dailyGeom = null;
 let dailyRenderPending = false;
 let onlineData = null;
@@ -1783,6 +1783,58 @@ function buildHourlyPoints(hours) {
   return points;
 }
 
+function buildHourlyAverage(points, windowHours) {
+  const hours = Math.max(1, Math.floor(Number(windowHours) || 1));
+  const out = [];
+  for (let i = 0; i < points.length; i += 1) {
+    const start = Math.max(0, i - hours + 1);
+    let sum = 0;
+    for (let j = start; j <= i; j += 1) {
+      sum += Number(points[j].n) || 0;
+    }
+    const count = i - start + 1;
+    out.push({ ...points[i], n: sum / count });
+  }
+  return out;
+}
+
+function dailyIsHourly() {
+  return dailyMode !== "day";
+}
+
+function dailyAverageHours() {
+  if (dailyMode === "3h") {
+    return 3;
+  }
+  if (dailyMode === "6h") {
+    return 6;
+  }
+  return 0;
+}
+
+function dailyModePoints() {
+  if (!dailyData) {
+    return [];
+  }
+  if (dailyMode === "day") {
+    return dailyData.points || [];
+  }
+  const hourly = dailyData.hourly || [];
+  const averageHours = dailyAverageHours();
+  return averageHours ? buildHourlyAverage(hourly, averageHours) : hourly;
+}
+
+function formatDailyValue(value, averageHours) {
+  const number = Math.max(0, Number(value) || 0);
+  if (!averageHours) {
+    return number.toLocaleString();
+  }
+  const rounded = Math.round(number * 100) / 100;
+  return Number.isInteger(rounded)
+    ? rounded.toLocaleString()
+    : rounded.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
+}
+
 function niceTick(value) {
   if (!(value > 0)) {
     return 1;
@@ -1817,8 +1869,7 @@ function niceRange(minValue, maxValue, targetSteps = 5) {
 }
 
 function drawDailyChart() {
-  const points = (dailyData
-    && (dailyHourly ? dailyData.hourly : dailyData.points)) || [];
+  const points = dailyModePoints();
   const hover = dailyGeom ? dailyGeom.hover : -1;
   if (!points.length) {
     dailyGeom = null;
@@ -1844,7 +1895,7 @@ function drawDailyChart() {
   let steps;
   let peak;
   if (peakRaw <= 5) {
-    steps = Math.max(1, Math.round(peakRaw));
+    steps = Math.max(1, Math.ceil(peakRaw));
     peak = steps;
   } else {
     steps = 5;
@@ -1900,7 +1951,8 @@ function drawDailyChart() {
     ctx.globalAlpha = 1;
   }
 
-  const labelWidth = dailyHourly ? 100 : 64;
+  const hourly = dailyIsHourly();
+  const labelWidth = hourly ? 100 : 64;
   const labelCount = Math.max(
     1,
     Math.min(points.length, Math.floor(pw / labelWidth) + 1),
@@ -1922,7 +1974,7 @@ function drawDailyChart() {
       x = left + pw;
     }
     ctx.textAlign = align;
-    const label = dailyHourly
+    const label = hourly
       ? dailyHourLabel(points[index].h)
       : dailyDateLabel(points[index].day);
     ctx.fillText(label, x, h - 9);
@@ -1964,11 +2016,15 @@ function showDailyTip(index, clientX, clientY) {
     return;
   }
   const point = dailyGeom.points[index];
-  const label = dailyHourly
+  const hourly = dailyIsHourly();
+  const label = hourly
     ? dailyHourLabel(point.h, true)
     : dailyDateLabel(point.day, true);
-  dailyTip.textContent =
-    `${label} — ${plural(point.n, "new server")}`;
+  const averageHours = dailyAverageHours();
+  const value = formatDailyValue(point.n, averageHours);
+  dailyTip.textContent = averageHours
+    ? `${label} — ${value} new servers/hour (${averageHours}h avg)`
+    : `${label} — ${plural(point.n, "new server")}`;
   dailyTip.hidden = false;
   const rect = dailyChart.parentElement.getBoundingClientRect();
   const width = dailyTip.offsetWidth || 160;
@@ -1983,13 +2039,20 @@ function renderDaily() {
   if (!dailyData) {
     return;
   }
-  dailyTitle.textContent = dailyHourly
-    ? "NEW SERVERS FOUND PER HOUR"
-    : "NEW SERVERS FOUND PER DAY";
-  dailyChart.setAttribute(
-    "aria-label",
-    dailyHourly ? "New servers found per hour" : "New servers found per day",
-  );
+  const hourly = dailyIsHourly();
+  const averageHours = dailyAverageHours();
+  let title = "NEW SERVERS FOUND PER DAY";
+  let aria = "New servers found per day";
+  if (hourly) {
+    title = averageHours
+      ? `NEW SERVERS FOUND PER HOUR • ${averageHours}H AVG`
+      : "NEW SERVERS FOUND PER HOUR";
+    aria = averageHours
+      ? `New servers found per hour, ${averageHours} hour average`
+      : "New servers found per hour";
+  }
+  dailyTitle.textContent = title;
+  dailyChart.setAttribute("aria-label", aria);
   drawDailyChart();
 }
 
@@ -1997,7 +2060,8 @@ function setDailyStatus(prefix = "") {
   if (!dailyData) {
     return;
   }
-  const points = dailyHourly ? dailyData.hourly : dailyData.points;
+  const hourly = dailyIsHourly();
+  const points = hourly ? dailyData.hourly : dailyData.points;
   if (!points.length) {
     setStatus(`${prefix}No newly discovered servers recorded.`);
     return;
@@ -2010,8 +2074,8 @@ function setDailyStatus(prefix = "") {
       active += 1;
     }
   }
-  const unit = dailyHourly ? "hour" : "day";
-  const range = dailyHourly
+  const unit = hourly ? "hour" : "day";
+  const range = hourly
     ? `${dailyHourLabel(points[0].h, true)} – ` +
       `${dailyHourLabel(points[points.length - 1].h, true)}`
     : `${dailyDateLabel(points[0].day, true)} – ` +
@@ -2045,9 +2109,9 @@ function loadDaily(prefix = "") {
   setDailyStatus(prefix);
 }
 
-if (dailyHourlyToggle) {
-  dailyHourlyToggle.addEventListener("change", () => {
-    dailyHourly = dailyHourlyToggle.checked;
+if (dailyModeSelect) {
+  dailyModeSelect.addEventListener("change", () => {
+    dailyMode = dailyModeSelect.value;
     dailyTip.hidden = true;
     if (dailyGeom) {
       dailyGeom.hover = -1;
