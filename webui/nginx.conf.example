@@ -84,6 +84,13 @@ server {
         add_header X-Content-Type-Options nosniff always;
     }
 
+    # Always fetch a fresh index so updated ?v= asset URLs take effect on
+    # a normal reload instead of requiring a hard refresh.
+    location = /index.html {
+        add_header Cache-Control "no-store" always;
+        add_header X-Content-Type-Options nosniff always;
+    }
+
     location / {
         try_files $uri $uri/ =404;
     }
