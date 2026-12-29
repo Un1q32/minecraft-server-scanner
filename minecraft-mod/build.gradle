@@ -32,12 +32,31 @@ dependencies {
 	}
 }
 
+def buildSha = System.getenv("GITHUB_SHA")
+if (!buildSha) {
+	try {
+		buildSha = providers.exec {
+			commandLine("git", "-C", rootProject.projectDir.absolutePath, "rev-parse", "HEAD")
+		}.standardOutput.asText.get().trim()
+	} catch (Exception ignored) {
+		buildSha = ""
+	}
+}
+if (!buildSha) {
+	buildSha = "unknown"
+}
+
 processResources {
 	def version = project.version
+	def buildShaValue = buildSha
 	inputs.property "version", version
+	inputs.property "build_sha", buildShaValue
 
 	filesMatching("fabric.mod.json") {
 		expand "version": version
+	}
+	filesMatching("mcdb-build.txt") {
+		expand "build_sha": buildShaValue
 	}
 
 	// The mod runs the scanner headlessly from these bundled sources.

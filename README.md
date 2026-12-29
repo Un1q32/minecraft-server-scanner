@@ -996,7 +996,9 @@ browses the downloaded `servers.db` in-game. It downloads the compact
 `servers.db.zst` snapshot (the same consistent `VACUUM INTO` snapshot the web
 viewer uses), decompresses it locally, and validates the schema and SQLite
 integrity before replacing the cached copy. Hosts without a snapshot fall
-back to the plain `servers.db`. The browser footer also has **Rescan**,
+back to the plain `servers.db`. The mod also checks GitHub releases for a
+newer jar on startup and every six hours, downloads it atomically, and uses
+it on the next game launch. The browser footer also has **Rescan**,
 **Recheck Whitelist**, and **Sync DB** buttons. The Python scanner sources
 are bundled inside the mod jar and extracted to
 `<game>/mcdbbrowser/scanner/` on first use; only a Python 3 interpreter is
