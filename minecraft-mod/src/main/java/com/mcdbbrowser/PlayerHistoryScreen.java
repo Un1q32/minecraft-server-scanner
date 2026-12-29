@@ -41,7 +41,6 @@ public class PlayerHistoryScreen extends Screen {
 	private final String hostAndPort;
 	private @Nullable List<String> names;
 	private boolean loading;
-	private long databaseGeneration = -1;
 	private @Nullable String status;
 	private int statusColor = GRAY;
 
@@ -129,7 +128,6 @@ public class PlayerHistoryScreen extends Screen {
 	private void load() {
 		this.loading = true;
 		this.showStatus("Loading...", GRAY);
-		long databaseGeneration = ServerDatabase.updateGeneration();
 		ServerDatabase.load(false, (downloaded, total) -> {})
 			.thenCompose(ignored -> ServerDatabase.historicalPlayers(this.hostAndPort))
 			.whenComplete((names, throwable) -> this.minecraft.execute(() -> {
@@ -142,7 +140,6 @@ public class PlayerHistoryScreen extends Screen {
 					this.showStatus("This server isn't in the database", GRAY);
 				} else {
 					this.names = names.stream().sorted(String.CASE_INSENSITIVE_ORDER).toList();
-					this.databaseGeneration = databaseGeneration;
 					this.status = null;
 					this.refreshList();
 				}
@@ -372,11 +369,6 @@ public class PlayerHistoryScreen extends Screen {
 
 	@Override
 	public void tick() {
-		if (!this.loading && !this.meteorBusy && !this.opFinderBusy
-				&& this.names != null
-				&& this.databaseGeneration != ServerDatabase.updateGeneration()) {
-			this.load();
-		}
 		boolean hasSelection = this.list.getSelected() != null;
 		boolean busy = this.meteorBusy || this.opFinderBusy;
 		this.joinButton.active = !busy && this.canJoin();
