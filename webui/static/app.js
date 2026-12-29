@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "57";
+const ASSET_VERSION = "58";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -1711,6 +1711,27 @@ function dailyHourLabel(hour, long) {
   return long ? `${label} ET` : label;
 }
 
+const EASTERN_HOUR_NUMBER_FORMAT = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  hour: "2-digit",
+  hourCycle: "h23",
+});
+
+function easternHourOfDay(epochSeconds) {
+  const parts = EASTERN_HOUR_NUMBER_FORMAT.formatToParts(
+    new Date((Number(epochSeconds) || 0) * 1000),
+  );
+  for (const part of parts) {
+    if (part.type === "hour") {
+      const hour = Number(part.value) % 24;
+      if (Number.isFinite(hour)) {
+        return hour;
+      }
+    }
+  }
+  return 0;
+}
+
 // Earlier first_seen data contains a one-day spike that dominates the
 // chart, so the daily graph starts after it.
 const DAILY_GRAPH_MIN_DAY = "2026-12-02";
@@ -1783,26 +1804,43 @@ function buildHourlyPoints(hours) {
   return points;
 }
 
-function buildHourlyAverage(points, windowHours) {
-  const hours = Math.max(1, Math.floor(Number(windowHours) || 1));
-  const out = [];
-  for (let i = 0; i < points.length; i += 1) {
-    const start = Math.max(0, i - hours + 1);
-    let sum = 0;
-    for (let j = start; j <= i; j += 1) {
-      sum += Number(points[j].n) || 0;
+function buildHourlyBuckets(points, windowHours) {
+  const hours = Math.max(2, Math.floor(Number(windowHours) || 2));
+  const buckets = [];
+  let previousKey = null;
+  let current = null;
+  for (const point of points) {
+    const localHour = easternHourOfDay(point.h);
+    const bucket = Math.floor(localHour / hours);
+    const day = easternDay(point.h);
+    const key = `${day}:${bucket}`;
+    if (key !== previousKey) {
+      if (current) {
+        buckets.push(current);
+      }
+      const bucketStartHour = bucket * hours;
+      const start = point.h - (localHour - bucketStartHour) * 3600;
+      current = {
+        h: start,
+        day: easternDay(start),
+        n: Number(point.n) || 0,
+      };
+      previousKey = key;
+    } else {
+      current.n += Number(point.n) || 0;
     }
-    const count = i - start + 1;
-    out.push({ ...points[i], n: sum / count });
   }
-  return out;
+  if (current) {
+    buckets.push(current);
+  }
+  return buckets;
 }
 
 function dailyIsHourly() {
   return dailyMode !== "day";
 }
 
-function dailyAverageHours() {
+function dailyBucketHours() {
   if (dailyMode === "3h") {
     return 3;
   }
@@ -1820,19 +1858,8 @@ function dailyModePoints() {
     return dailyData.points || [];
   }
   const hourly = dailyData.hourly || [];
-  const averageHours = dailyAverageHours();
-  return averageHours ? buildHourlyAverage(hourly, averageHours) : hourly;
-}
-
-function formatDailyValue(value, averageHours) {
-  const number = Math.max(0, Number(value) || 0);
-  if (!averageHours) {
-    return number.toLocaleString();
-  }
-  const rounded = Math.round(number * 100) / 100;
-  return Number.isInteger(rounded)
-    ? rounded.toLocaleString()
-    : rounded.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
+  const bucketHours = dailyBucketHours();
+  return bucketHours ? buildHourlyBuckets(hourly, bucketHours) : hourly;
 }
 
 function niceTick(value) {
@@ -2020,11 +2047,8 @@ function showDailyTip(index, clientX, clientY) {
   const label = hourly
     ? dailyHourLabel(point.h, true)
     : dailyDateLabel(point.day, true);
-  const averageHours = dailyAverageHours();
-  const value = formatDailyValue(point.n, averageHours);
-  dailyTip.textContent = averageHours
-    ? `${label} — ${value} new servers/hour (${averageHours}h avg)`
-    : `${label} — ${plural(point.n, "new server")}`;
+  dailyTip.textContent =
+    `${label} — ${plural(point.n, "new server")}`;
   dailyTip.hidden = false;
   const rect = dailyChart.parentElement.getBoundingClientRect();
   const width = dailyTip.offsetWidth || 160;
@@ -2040,16 +2064,17 @@ function renderDaily() {
     return;
   }
   const hourly = dailyIsHourly();
-  const averageHours = dailyAverageHours();
+  const bucketHours = dailyBucketHours();
   let title = "NEW SERVERS FOUND PER DAY";
   let aria = "New servers found per day";
   if (hourly) {
-    title = averageHours
-      ? `NEW SERVERS FOUND PER HOUR • ${averageHours}H AVG`
-      : "NEW SERVERS FOUND PER HOUR";
-    aria = averageHours
-      ? `New servers found per hour, ${averageHours} hour average`
-      : "New servers found per hour";
+    if (bucketHours) {
+      title = `NEW SERVERS FOUND PER ${bucketHours} HOURS`;
+      aria = `New servers found per ${bucketHours} hours`;
+    } else {
+      title = "NEW SERVERS FOUND PER HOUR";
+      aria = "New servers found per hour";
+    }
   }
   dailyTitle.textContent = title;
   dailyChart.setAttribute("aria-label", aria);
