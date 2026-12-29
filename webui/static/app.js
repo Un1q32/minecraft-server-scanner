@@ -1,6 +1,6 @@
 "use strict";
 
-const ASSET_VERSION = "55";
+const ASSET_VERSION = "56";
 
 const COLUMNS = [
   { key: "ip_port", label: "IP / PORT", width: 170 },
@@ -2937,12 +2937,11 @@ function showVersionHistoryTip(index, clientX, clientY) {
   }
   const sample = versionHistoryGeom.visible[index];
   const lines = [chartTime(sample.t)];
-  for (let i = 0; i < versionHistoryGeom.categories.length; i += 1) {
-    const count = sample.counts[i] || 0;
+  for (const { category, count } of versionHistoryOrder(
+    versionHistoryGeom.categories, sample)) {
     if (!count) {
       continue;
     }
-    const category = versionHistoryGeom.categories[i];
     const percent = ((count / sample.total) * 100).toFixed(1);
     lines.push(`${category.label}: ${percent}% ` +
                `(${count.toLocaleString()})`);
@@ -2960,13 +2959,25 @@ function showVersionHistoryTip(index, clientX, clientY) {
   versionHistoryTip.style.top = `${y}px`;
 }
 
+function versionHistoryOrder(categories, sample) {
+  const counts = sample && Array.isArray(sample.counts) ? sample.counts : [];
+  return (categories || []).map((category, index) => ({
+    category,
+    index,
+    count: Number(counts[index]) || 0,
+  })).sort((a, b) => b.count - a.count || a.index - b.index);
+}
+
 function renderVersionHistoryLegend() {
   if (!versionHistoryLegend) {
     return;
   }
   versionHistoryLegend.replaceChildren();
-  const categories = (versionHistoryData && versionHistoryData.categories) || [];
-  for (const category of categories) {
+  const data = versionHistoryData;
+  const categories = (data && data.categories) || [];
+  const samples = (data && data.samples) || [];
+  const latest = samples.length ? samples[samples.length - 1] : null;
+  for (const { category } of versionHistoryOrder(categories, latest)) {
     const item = document.createElement("span");
     item.className = "versionLegendItem";
     const swatch = document.createElement("span");

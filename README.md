@@ -761,7 +761,8 @@ the release; protocols with no known release become `Protocol N`, and
 missing/invalid protocols become `Unknown`. Small groups collapse into
 `Other`. Version colors are derived from the version label itself, so a
 version keeps the same color across the graph, the live pie, and rank
-changes. Clicking `Other` in the pie opens a second pie to the right
+changes. The graph legend is ordered by the latest snapshot, and the hover
+tooltip is ordered by the highlighted snapshot. Clicking `Other` in the pie opens a second pie to the right
 showing only those remaining version groups, with its own top 14 groups
 plus `Other`. Clicking `Other` in that second pie replaces it with that
 level's remaining groups again; clicking the main pie's `Other` resets the
