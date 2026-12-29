@@ -22,6 +22,7 @@ public class ActivityScreen extends Screen {
 	private final String hostAndPort;
 	private ServerDatabase.@Nullable ServerActivity activity;
 	private boolean loading;
+	private long databaseGeneration = -1;
 	private @Nullable String status;
 	private int statusColor = GRAY;
 	private @Nullable Button reloadButton;
@@ -52,6 +53,7 @@ public class ActivityScreen extends Screen {
 		this.activity = null;
 		this.status = "Loading activity...";
 		this.statusColor = GRAY;
+		long databaseGeneration = ServerDatabase.updateGeneration();
 		ServerDatabase.load(false, (downloaded, total) -> {
 		}).thenCompose(ignored -> ServerDatabase.activity(this.hostAndPort))
 			.whenComplete((loaded, throwable) -> this.minecraft.execute(() -> {
@@ -65,6 +67,7 @@ public class ActivityScreen extends Screen {
 					this.statusColor = RED;
 				} else {
 					this.activity = loaded;
+					this.databaseGeneration = databaseGeneration;
 					this.status = null;
 					this.chartView.reset(ActivityCharts.fullRange(loaded.points(), loaded.players()));
 				}
@@ -75,6 +78,10 @@ public class ActivityScreen extends Screen {
 	public void tick() {
 		if (this.reloadButton != null) {
 			this.reloadButton.active = !this.loading;
+		}
+		if (!this.loading && this.activity != null
+				&& this.databaseGeneration != ServerDatabase.updateGeneration()) {
+			this.load();
 		}
 	}
 

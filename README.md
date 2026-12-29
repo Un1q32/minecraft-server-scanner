@@ -995,7 +995,10 @@ A Fabric client mod adds a **Server DB** button to the multiplayer screen and
 browses the downloaded `servers.db` in-game. It downloads the compact
 `servers.db.zst` snapshot (the same consistent `VACUUM INTO` snapshot the web
 viewer uses), decompresses it locally, and validates the schema and SQLite
-integrity before replacing the cached copy. Hosts without a snapshot fall
+integrity before replacing the cached copy. It auto-updates in the background
+every 5 minutes using conditional requests (falling back to the plain
+`servers.db` if no snapshot exists), and open browser/activity/name screens
+refresh automatically when a new copy is installed. Hosts without a snapshot fall
 back to the plain `servers.db`. The browser footer also has **Rescan**,
 **Recheck Whitelist**, and **Sync DB** buttons. The Python scanner sources
 are bundled inside the mod jar and extracted to

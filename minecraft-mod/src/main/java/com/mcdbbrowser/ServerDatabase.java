@@ -32,6 +32,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 import com.github.luben.zstd.ZstdInputStream;
@@ -50,6 +53,9 @@ public final class ServerDatabase {
 	// forever / filling the disk. The live DB is ~800 MB decompressed;
 	// 6 GiB leaves ample headroom for growth.
 	private static final long MAX_DOWNLOAD_BYTES = 6L * 1024 * 1024 * 1024;
+	private static final long AUTO_UPDATE_INTERVAL_MILLIS = 5L * 60L * 1000L;
+	private static final long AUTO_UPDATE_RETRY_MILLIS = 60L * 1000L;
+	private static final long AUTO_UPDATE_INITIAL_DELAY_SECONDS = 15L;
 	private static final String COLUMNS = String.join(", ",
 		"substr(ip_port, 1, 300) AS ip_port",
 		"substr(motd, 1, 1024) AS motd",
@@ -95,6 +101,11 @@ public final class ServerDatabase {
 		thread.setDaemon(true);
 		return thread;
 	});
+	private static final ScheduledExecutorService AUTO_UPDATER = Executors.newSingleThreadScheduledExecutor(runnable -> {
+		Thread thread = new Thread(runnable, "MCDB Auto Updater");
+		thread.setDaemon(true);
+		return thread;
+	});
 	private static final HttpClient HTTP = HttpClient.newBuilder()
 		.followRedirects(HttpClient.Redirect.NORMAL)
 		.connectTimeout(Duration.ofSeconds(15))
@@ -106,6 +117,13 @@ public final class ServerDatabase {
 
 	private static @Nullable Connection connection;
 	private static volatile long downloadedAtMillis;
+	private static volatile long lastAutoUpdateCheckMillis;
+	private static volatile long lastAutoUpdateAttemptMillis;
+	private static volatile String snapshotEtag = "";
+	private static volatile String snapshotLastModified = "";
+	private static volatile boolean autoUpdateStarted;
+	private static final AtomicBoolean autoUpdating = new AtomicBoolean();
+	private static final AtomicLong updateGeneration = new AtomicLong();
 
 	private ServerDatabase() {
 	}
@@ -140,14 +158,79 @@ public final class ServerDatabase {
 
 			try {
 				if (forceDownload || !tryOpenCached()) {
-					download(progress);
+					download(progress, false);
 					open();
+					lastAutoUpdateCheckMillis = System.currentTimeMillis();
+					updateGeneration.incrementAndGet();
+				} else {
+					// The cached copy is open immediately; check whether an
+					// automatic background refresh is due.
+					autoUpdateTick();
 				}
 			} catch (IOException | SQLException e) {
 				throw new CompletionException(e);
 			} catch (InterruptedException e) {
 				Thread.currentThread().interrupt();
 				throw new CompletionException(e);
+			}
+		}, WORKER);
+	}
+
+	/** Start the periodic background snapshot refresh. */
+	public static void startAutoUpdate() {
+		if (autoUpdateStarted) {
+			return;
+		}
+		autoUpdateStarted = true;
+		AUTO_UPDATER.scheduleWithFixedDelay(ServerDatabase::autoUpdateTick,
+			AUTO_UPDATE_INITIAL_DELAY_SECONDS, AUTO_UPDATE_INITIAL_DELAY_SECONDS, TimeUnit.SECONDS);
+	}
+
+	public static long updateGeneration() {
+		return updateGeneration.get();
+	}
+
+	private static void autoUpdateTick() {
+		if (!Files.isRegularFile(DB_FILE)) {
+			return;
+		}
+		long now = System.currentTimeMillis();
+		if (lastAutoUpdateCheckMillis == 0) {
+			long baseline = downloadedAtMillis;
+			if (baseline <= 0) {
+				try {
+					baseline = Files.getLastModifiedTime(DB_FILE).toMillis();
+				} catch (IOException e) {
+					baseline = now;
+				}
+			}
+			lastAutoUpdateCheckMillis = baseline;
+		}
+		if (now - lastAutoUpdateCheckMillis < AUTO_UPDATE_INTERVAL_MILLIS
+				|| now - lastAutoUpdateAttemptMillis < AUTO_UPDATE_RETRY_MILLIS) {
+			return;
+		}
+		if (!autoUpdating.compareAndSet(false, true)) {
+			return;
+		}
+		lastAutoUpdateAttemptMillis = now;
+		CompletableFuture.runAsync(() -> {
+			try {
+				boolean changed = download((downloaded, total) -> {}, true);
+				if (changed) {
+					open();
+					updateGeneration.incrementAndGet();
+				}
+				long checkedAt = System.currentTimeMillis();
+				lastAutoUpdateCheckMillis = checkedAt;
+				downloadedAtMillis = checkedAt;
+			} catch (IOException | SQLException e) {
+				McdbBrowserClient.LOGGER.warn("Automatic server list update failed", e);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+				McdbBrowserClient.LOGGER.warn("Automatic server list update interrupted", e);
+			} finally {
+				autoUpdating.set(false);
 			}
 		}, WORKER);
 	}
@@ -174,15 +257,14 @@ public final class ServerDatabase {
 	 * rename, so it is always a consistent database. A plain download is only
 	 * used when the host does not publish a snapshot.
 	 */
-	private static void download(DownloadProgress progress) throws IOException, InterruptedException {
+	private static boolean download(DownloadProgress progress, boolean conditional)
+			throws IOException, InterruptedException {
 		IOException failure = null;
 		for (int attempt = 0; attempt < 2; attempt++) {
 			try {
-				downloadSnapshot(URI.create(DB_URL), true, progress);
-				return;
+				return downloadSnapshot(URI.create(DB_URL), true, progress, conditional);
 			} catch (MissingSnapshotException e) {
-				downloadSnapshot(URI.create(PLAIN_DB_URL), false, progress);
-				return;
+				return downloadSnapshot(URI.create(PLAIN_DB_URL), false, progress, conditional);
 			} catch (IOException e) {
 				failure = e;
 				if (attempt == 0) {
@@ -198,10 +280,23 @@ public final class ServerDatabase {
 		throw failure != null ? failure : new IOException("Download failed");
 	}
 
-	private static void downloadSnapshot(URI uri, boolean compressed, DownloadProgress progress)
-			throws IOException, InterruptedException {
-		HttpRequest request = HttpRequest.newBuilder(uri).header("User-Agent", "mcdb-browser-fabric/1.0").build();
-		HttpResponse<InputStream> response = HTTP.send(request, HttpResponse.BodyHandlers.ofInputStream());
+	private static boolean downloadSnapshot(URI uri, boolean compressed, DownloadProgress progress,
+			boolean conditional) throws IOException, InterruptedException {
+		HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(uri)
+			.header("User-Agent", "mcdb-browser-fabric/1.0");
+		if (conditional) {
+			if (!snapshotEtag.isEmpty()) {
+				requestBuilder.header("If-None-Match", snapshotEtag);
+			}
+			if (!snapshotLastModified.isEmpty()) {
+				requestBuilder.header("If-Modified-Since", snapshotLastModified);
+			}
+		}
+		HttpResponse<InputStream> response = HTTP.send(requestBuilder.build(), HttpResponse.BodyHandlers.ofInputStream());
+		if (response.statusCode() == 304 && conditional) {
+			response.body().close();
+			return false;
+		}
 		if (response.statusCode() != 200) {
 			response.body().close();
 			if (compressed && response.statusCode() == 404) {
@@ -209,6 +304,8 @@ public final class ServerDatabase {
 			}
 			throw new IOException("HTTP " + response.statusCode() + " from " + uri);
 		}
+		String responseEtag = response.headers().firstValue("ETag").orElse("");
+		String responseLastModified = response.headers().firstValue("Last-Modified").orElse("");
 
 		long totalBytes = response.headers().firstValueAsLong("Content-Length").orElse(-1L);
 		if (totalBytes > MAX_DOWNLOAD_BYTES) {
@@ -254,6 +351,9 @@ public final class ServerDatabase {
 			close();
 			Files.move(partial, DB_FILE, StandardCopyOption.REPLACE_EXISTING);
 			partial = null;
+			snapshotEtag = responseEtag;
+			snapshotLastModified = responseLastModified;
+			return true;
 		} finally {
 			if (partial != null) {
 				Files.deleteIfExists(partial);

@@ -25,6 +25,7 @@ public class McdbBrowserClient implements ClientModInitializer {
 	@Override
 	public void onInitializeClient() {
 		ServerDatabase.deleteLeftoverFiles();
+		ServerDatabase.startAutoUpdate();
 		McdbConfig.load();
 		ConnectionHistory.load();
 		ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {

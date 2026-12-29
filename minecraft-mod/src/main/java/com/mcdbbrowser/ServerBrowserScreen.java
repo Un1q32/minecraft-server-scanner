@@ -64,6 +64,7 @@ public class ServerBrowserScreen extends DropdownScreen {
 	private boolean restorePositionPending;
 	private int ticksUntilSearch = -1;
 	private long queryGeneration;
+	private long resultGeneration = -1;
 	private boolean loading;
 	private volatile long downloadedBytes;
 	private volatile long totalBytes = -1;
@@ -328,6 +329,7 @@ public class ServerBrowserScreen extends DropdownScreen {
 
 	private void runQuery() {
 		List<ServerDatabase.SortKey> requestedSort = List.copyOf(this.sortKeys);
+		long databaseGeneration = ServerDatabase.updateGeneration();
 		long generation = ++this.queryGeneration;
 		ServerDatabase.query(this.query, requestedSort).whenComplete((queryResult, throwable) -> this.minecraft.execute(() -> {
 			// A newer keystroke or filter change superseded this query. Applying
@@ -345,9 +347,23 @@ public class ServerBrowserScreen extends DropdownScreen {
 					queryResult.rows().sort(ServerDatabase.comparator(this.sortKeys));
 				}
 				this.list.setRows(queryResult.rows());
+				this.resultGeneration = databaseGeneration;
 				this.applyPendingListPosition();
 			}
 		}));
+	}
+
+	private void reloadForDatabaseUpdate(long databaseGeneration) {
+		if (this.list != null) {
+			this.pendingScrollOffset = this.list.scrollAmount();
+			ServerRecord selected = this.list.selectedServer();
+			this.pendingSelectedAddress = selected == null ? null : selected.address();
+			this.restorePositionPending = true;
+		}
+		this.resultGeneration = databaseGeneration;
+		this.activityAddress = null;
+		this.notesAddress = null;
+		this.runQuery();
 	}
 
 	private void applyPendingListPosition() {
@@ -383,6 +399,11 @@ public class ServerBrowserScreen extends DropdownScreen {
 	public void tick() {
 		if (this.ticksUntilSearch >= 0 && this.ticksUntilSearch-- == 0) {
 			this.setQuery(this.query.withSearch(this.searchBox.getValue()));
+		}
+		long databaseGeneration = ServerDatabase.updateGeneration();
+		if (!this.loading && this.result != null
+				&& this.resultGeneration != databaseGeneration) {
+			this.reloadForDatabaseUpdate(databaseGeneration);
 		}
 		this.updateActivitySelection();
 		this.updateNotesSelection();
