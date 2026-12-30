@@ -9,6 +9,7 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
+import org.jspecify.annotations.Nullable;
 
 public class SettingsScreen extends DropdownScreen {
 	private static final int WIDGET_WIDTH = 240;
@@ -18,6 +19,9 @@ public class SettingsScreen extends DropdownScreen {
 	private final Screen parent;
 	private McdbConfig config = McdbConfig.get();
 	private EditBox pythonBox;
+	private Button updateButton;
+	private String updateMessage = "";
+	private int updateMessageColor = 0xFFA0A0A0;
 
 	public SettingsScreen(Screen parent) {
 		super(Component.literal("MCDB Server Browser Settings"));
@@ -46,14 +50,59 @@ public class SettingsScreen extends DropdownScreen {
 		this.addRenderableWidget(Button.builder(Component.literal("Shared DB Credentials"), button ->
 			this.minecraft.gui.setScreen(new DatabaseSettingsScreen(this)))
 			.bounds(x, y + 4 * ROW_SPACING, WIDGET_WIDTH, ROW_HEIGHT).build());
+		this.updateButton = this.addRenderableWidget(Button.builder(Component.literal("Update Mod"), button -> this.checkForUpdates())
+			.bounds(x, y + 5 * ROW_SPACING, WIDGET_WIDTH, ROW_HEIGHT).build());
 
 		int halfWidth = (WIDGET_WIDTH - 4) / 2;
 		this.addRenderableWidget(Button.builder(Component.literal("Reset"), button -> {
 			this.config = McdbConfig.DEFAULT;
 			this.rebuildWidgets();
-		}).bounds(x, y + 5 * ROW_SPACING, halfWidth, ROW_HEIGHT).build());
+		}).bounds(x, y + 6 * ROW_SPACING, halfWidth, ROW_HEIGHT).build());
 		this.addRenderableWidget(Button.builder(CommonComponents.GUI_DONE, button -> this.onClose())
-			.bounds(x + WIDGET_WIDTH - halfWidth, y + 5 * ROW_SPACING, halfWidth, ROW_HEIGHT).build());
+			.bounds(x + WIDGET_WIDTH - halfWidth, y + 6 * ROW_SPACING, halfWidth, ROW_HEIGHT).build());
+	}
+
+	private void checkForUpdates() {
+		if (this.updateButton == null) {
+			return;
+		}
+		this.updateButton.active = false;
+		this.updateButton.setMessage(Component.literal("Checking for updates..."));
+		this.updateMessage = "";
+		ModAutoUpdate.checkNow().whenComplete((result, throwable) -> {
+			if (this.minecraft == null) {
+				return;
+			}
+			this.minecraft.execute(() -> this.finishUpdateCheck(result, throwable));
+		});
+	}
+
+	private void finishUpdateCheck(ModAutoUpdate.@Nullable Result result, @Nullable Throwable throwable) {
+		if (this.updateButton != null) {
+			this.updateButton.setMessage(Component.literal("Update Mod"));
+			this.updateButton.active = true;
+		}
+		if (throwable != null) {
+			Throwable cause = throwable instanceof java.util.concurrent.CompletionException && throwable.getCause() != null
+				? throwable.getCause() : throwable;
+			this.updateMessage = "Update failed" + (cause.getMessage() == null ? "" : ": " + cause.getMessage());
+			this.updateMessageColor = 0xFFFF5555;
+			return;
+		}
+		if (result == null) {
+			this.updateMessage = "Update check returned no result";
+			this.updateMessageColor = 0xFFFF5555;
+			return;
+		}
+		this.updateMessage = result.message();
+		this.updateMessageColor = switch (result.status()) {
+			case UPDATED -> 0xFF55FF55;
+			case FAILED -> 0xFFFF5555;
+			case UP_TO_DATE, SKIPPED -> 0xFFA0A0A0;
+		};
+		if (result.status() == ModAutoUpdate.Status.UPDATED && this.updateButton != null) {
+			this.updateButton.active = false;
+		}
 	}
 
 	private int formTop() {
@@ -67,6 +116,10 @@ public class SettingsScreen extends DropdownScreen {
 			this.width / 2, Math.max(30, this.formTop() - 30), 0xFFA0A0A0);
 		graphics.centeredText(this.font, "Rescan, whitelist and sync use the scanner bundled in the mod",
 			this.width / 2, Math.max(42, this.formTop() - 18), 0xFFA0A0A0);
+		if (!this.updateMessage.isEmpty()) {
+			int statusY = Math.min(this.height - 10, this.formTop() + 6 * ROW_SPACING + ROW_HEIGHT + 6);
+			graphics.centeredText(this.font, this.updateMessage, this.width / 2, statusY, this.updateMessageColor);
+		}
 	}
 
 	@Override
