@@ -62,8 +62,8 @@ gzip is the fallback).
 
 * ``POST /api/work/complete`` ``{"node": "<id>", "ids": [...]}``
   marks claimed items complete; block/slash16 coverage updates the shared
-  ``block_rescan`` table and completed slash0 ``/15`` items update the
-  shared ``slash0_blocks`` last-scanned table.
+  ``block_rescan`` table and completed slash0 ``/15`` items update both the
+  shared ``slash0_blocks`` table and their covered ``block_rescan`` rows.
 
 * ``POST /api/work/release`` ``{"node": "<id>", "ids": [...]}``
   returns unprocessed claimed items to the queue.
@@ -959,9 +959,10 @@ def complete_work(db_path, node, ids, scores=None):
                     net = ipaddress.ip_network(spec, strict=False)
                 except Exception:
                     continue
-                # Only a /16 (or a /20) is a full block-level sweep. Larger
+                # A /15 (slash0), /16 (slash16) or /20 (slash20) sweep marks
+                # its covered /20 blocks as freshly rescanned. Larger
                 # time-boxed discovery chunks do not prove /20 coverage.
-                if net.version == 4 and 16 <= net.prefixlen <= 20:
+                if net.version == 4 and 15 <= net.prefixlen <= 20:
                     covered.append(spec)
     if covered:
         try:

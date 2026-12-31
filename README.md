@@ -616,7 +616,8 @@ Queue generation follows the same coverage rules as local mode:
 - `/15` slash0 blocks use the shared `slash0_blocks` table and oldest-first
   ordering;
 - `/20` blocks use the shared `block_rescan` table and the six-hour cooldown;
-- completed slash16-style discovery work marks the covered `/20` blocks;
+- completed slash0 `/15` and slash16-style discovery work marks the covered
+  `/20` blocks;
 - rescan work is generated from the shared `last_seen` values, not each
   node's local database.
 - `exclude.conf` is applied before enqueueing discovery ranges and exact
